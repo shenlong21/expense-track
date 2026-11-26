@@ -23,6 +23,13 @@ server, no account and no login. GitHub Pages only serves the app's files.
   are skipped, so restoring twice does not duplicate anything). Back up now and then.
 - Anyone who unlocks your phone and opens the app can see the expenses, so rely on your phone's lock.
 
+## Budgets
+Tap **+ Set monthly budget** on the home screen to set the month's total and, if you like, share it out by tag.
+The screen shows one line with what is left. Tap it (or the summary card) to flip to the amounts left per tag,
+where **Edit budget** changes them. Budgets carry on to later
+months until you change them; save a box empty to remove that limit. They stay on this phone and are not part
+of the CSV backup.
+
 ## Two views
 Menu → **Notebook view / List view** switches the home screen. Both edit the same data.
 Type `chai 25` (or `25 chai`, `auto rs 1,250.50`) to add an expense. The notebook reads like a notes app:

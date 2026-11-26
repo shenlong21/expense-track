@@ -177,7 +177,8 @@ function ensureMonth(ym) {
   const total = el("span", { class: "d-monthtotal" });
   nb.monthTotals.set(ym, total);
   const group = el("section", { class: "d-monthgroup", "data-ym": ym },
-    el("h2", { class: "d-month" }, el("span", { class: "d-monthname", text: monthName(ym, { month: "long", year: "numeric" }) }), total));
+    el("h2", { class: "d-month" }, el("span", { class: "d-monthname", text: monthName(ym, { month: "long", year: "numeric" }) }), total),
+    budgetLine(ym));
   const before = groups.find((g) => g.dataset.ym < ym);
   if (before) before.before(group); else page.append(group);
   return group;
@@ -294,13 +295,20 @@ window.addEventListener("resize", () => { for (const p of nb.pages.values()) for
 function updateTotals() {
   const day = new Map();
   const month = new Map();
+  const byTag = new Map();       // month -> Map(tag -> paise), for the budgets
   const add = (map, k, v) => map.set(k, (map.get(k) || 0) + v);
   for (const [date, page] of nb.pages) {
     for (const s of page.sections.values()) {
       let sum = 0, notes = 0;
       for (const line of s.area.value.split("\n")) {
-        const parsed = readLine(takeTagMark(line).text);
-        if (parsed) sum += parsed.paise;
+        const mark = takeTagMark(line);
+        const parsed = readLine(mark.text);
+        if (parsed) {
+          sum += parsed.paise;
+          const ym = date.slice(0, 7);
+          if (!byTag.has(ym)) byTag.set(ym, new Map());
+          add(byTag.get(ym), mark.key || s.key, parsed.paise);
+        }
         else if (line.trim() && !parseDateLine(line)) notes += 1;
       }
       s.total.textContent = sum ? inr(sum) : "";
@@ -311,6 +319,7 @@ function updateTotals() {
     page.total.textContent = day.get(date) ? inr(day.get(date)) : "";
   }
   for (const [ym, node] of nb.monthTotals) node.textContent = inr(month.get(ym) || 0);
+  for (const node of $("nb-page").querySelectorAll(".budget")) node.update(byTag.get(node.dataset.ym) || new Map());
 }
 
 // Write a date on a line and the notebook opens that day's page, at the same tag.

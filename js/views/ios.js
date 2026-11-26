@@ -39,7 +39,8 @@ async function drawIos() {
   const card = el("div", { class: "i-card" },
     el("div", { class: "i-cardtop" }, el("span", { class: "i-label", text: "Spent in" }), month),
     el("div", { class: "i-big", text: inr(total) }),
-    el("div", { class: "i-label", text: `${items.length} expense${items.length === 1 ? "" : "s"}` }));
+    el("div", { class: "i-label", text: `${items.length} expense${items.length === 1 ? "" : "s"}` }),
+    budgetLine(ios.ym, spentByTag(items)));
 
   const root = $("view-ios");
   root.replaceChildren(card);

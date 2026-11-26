@@ -24,7 +24,8 @@ async function drawMaterial() {
   const hero = el("div", { class: "m-hero" },
     el("div", { class: "lbl", text: monthName(mat.ym, { month: "long", year: "numeric" }).toUpperCase() }),
     el("div", { class: "big", text: inr(total) }),
-    el("div", { class: "sub", text: `${items.length} expense${items.length === 1 ? "" : "s"}` }));
+    el("div", { class: "sub", text: `${items.length} expense${items.length === 1 ? "" : "s"}` }),
+    budgetLine(mat.ym, spentByTag(items)));
 
   const chips = el("div", { class: "m-chips" });
   for (const ym of mat.months) {

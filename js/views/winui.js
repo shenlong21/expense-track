@@ -35,6 +35,7 @@ async function drawWinui() {
         el("div", { class: "w-title", text: inr(total) }),
         el("div", { class: "w-caption", text: `${items.length} expense${items.length === 1 ? "" : "s"}` })),
       combo),
+    budgetLine(win.ym, spentByTag(items)),
     winBreakdown(items, total));
 
   const table = el("div", { class: "w-card w-table", role: "table" },
