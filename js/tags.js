@@ -98,6 +98,7 @@ function tagEditor(t, u) {
     const entry = TAGS.find(([n]) => n === t.name);
     if (entry) { entry[0] = name; entry[1] = sw.value; } else TAGS.push([name, sw.value]);
     saveTags();
+    if (name !== t.name) moveTagBudgets(t.name, name);
     openTag = null;
     await renderTags();
   });
@@ -110,6 +111,7 @@ function tagEditor(t, u) {
     const i = TAGS.findIndex(([n]) => n === t.name);
     if (i >= 0) TAGS.splice(i, 1);
     saveTags();
+    moveTagBudgets(t.name, null);
     openTag = null;
     await renderTags();
   });
