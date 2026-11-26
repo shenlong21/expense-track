@@ -25,10 +25,14 @@ server, no account and no login. GitHub Pages only serves the app's files.
 
 ## Budgets
 Tap **+ Set monthly budget** on the home screen to set the month's total and, if you like, share it out by tag.
-The screen shows one line with what is left. Tap it (or the summary card) to flip to the amounts left per tag,
-where **Edit budget** changes them. Budgets carry on to later
+The screen shows one line with what is left. Tap it (or the summary card) to open the amounts left per tag,
+with **Edit budget** to change them; tap the same spot to close. Budgets carry on to later
 months until you change them; save a box empty to remove that limit. They stay on this phone and are not part
 of the CSV backup.
+
+**Alerts:** when less than 10% of a tag's budget is left this month, you get a notification (allow it when
+asked after saving a tag budget; otherwise the message shows inside the app). With no server, this is only
+checked while the app is running. On iPhone, notifications need the app added to the Home Screen (iOS 16.4+).
 
 ## Two views
 Menu → **Notebook view / List view** switches the home screen. Both edit the same data.

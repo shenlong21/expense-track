@@ -251,7 +251,7 @@ body.nb .menu { z-index: 21; }
 /* ---------- budget block (takes the text colour of the card it sits on) ---------- */
 .budget { --fill: var(--accent); margin-top: 12px; }
 .budget.over { --fill: var(--danger); }
-.budget-front { display: block; width: 100%; padding: 0; text-align: left; }
+.budget-head { display: block; width: 100%; padding: 0; text-align: left; }
 .budget-set { padding: 0; font-size: .85rem; font-weight: 600; color: var(--accent); }
 .budget-text { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .budget-text strong { font-size: 1rem; }
@@ -265,14 +265,8 @@ body.nb .menu { z-index: 21; }
 .budget-tag b { font-weight: 600; }
 .budget-tag.over { --fill: var(--danger); }
 .budget-tag.over b { color: var(--danger); }
-.budget > .budget-title { display: none; margin-bottom: 8px; }
-.budget-foot { display: flex; justify-content: space-between; margin-top: 10px; }
-.budget-link { padding: 4px 0; font-size: .85rem; font-weight: 600; color: inherit; }
-/* a flipped summary card shows only the budget side */
+.budget-edit { display: block; margin: 10px 0 0 auto; padding: 4px 0; font-size: .85rem; font-weight: 600; color: inherit; }
 :is(.m-hero, .i-card, .w-summary):has(.budget) { cursor: pointer; }
-:is(.m-hero, .i-card, .w-summary):has(.budget.flipped) > :not(.budget) { display: none; }
-:is(.m-hero, .i-card, .w-summary) > .budget.flipped { margin-top: 0; }
-:is(.m-hero, .i-card, .w-summary) > .budget.flipped > .budget-title { display: block; }
 /* the popup that sets them; it sits on body, so it takes the colours of the view in use */
 .budget-wrap { position: fixed; inset: 0 0 var(--kb, 0px) 0; z-index: 15; display: grid; grid-template-rows: minmax(0, auto); place-content: center; grid-template-columns: min(360px, 100%); padding: 16px; background: rgba(0, 0, 0, .45); }
 .budget-card { max-height: 100%; overflow-y: auto; padding: 18px 18px 14px; border-radius: 18px; background: var(--card); color: var(--text);

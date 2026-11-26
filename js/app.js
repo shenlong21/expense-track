@@ -268,78 +268,64 @@ function budgetBar(spent, limit, color) {
   return el("span", { class: "budget-bar" }, fill);
 }
 
-// The block each view shows for a month. It is one line (what is left) until tapped; then it flips over
-// to the details per tag. On the views with a summary card the whole card flips, and tapping anywhere on
-// the card does it. node.update(spentByTag) repaints it when the month's spending changes.
+// The block each view shows for a month. It is one line (what is left) until tapped; then the amounts per
+// tag open under it, and the same spot closes them again. On the views with a summary card, tapping
+// anywhere on the card does it too. node.update(spentByTag) repaints it when the month's spending changes.
 const BUDGET_CARDS = ".m-hero, .i-card, .w-summary";
-const flippedBudgets = new Set();      // months showing the details; kept while the views redraw
+const expandedBudgets = new Set();      // months showing the details; kept while the views redraw
 
 function budgetLine(ym, spent = new Map()) {
   const node = el("div", { class: "budget", "data-ym": ym });
-  let flipping = false;
 
   function paint() {
     const limit = budgetFor(ym);
     const tags = tagBudgetsFor(ym);
     const total = [...spent.values()].reduce((a, b) => a + b, 0);
-    const has = limit > 0 || tags.size > 0;
-    const flipped = has && flippedBudgets.has(ym);
     node.classList.toggle("over", limit > 0 && total > limit);
-    node.classList.toggle("flipped", flipped);
     const press = (cls, action, ...kids) => {
       const b = el("button", { type: "button", class: cls }, ...kids);
       b.addEventListener("click", action);
       return b;
     };
-    const summary = () => el("span", { class: "budget-text" },
-      el("span", {}, el("strong", { text: leftText(limit - total) }), ` of ${inr(limit)}`));
-
-    if (!has) {
+    if (!limit && !tags.size) {
       node.replaceChildren(press("budget-set", () => openBudget(ym), "+ Set monthly budget"));
-    } else if (!flipped) {
-      const over = [...tags].filter(([tag, share]) => (spent.get(tag) || 0) > share).map(([tag]) => tag);
-      const line = limit ? summary() : el("span", { class: "budget-text" }, el("span", { text: "Tag budgets" }));
-      line.append(el("span", { class: "budget-more" },
-        ...(over.length ? [el("em", { text: over.length === 1 ? `${tagLabel(over[0])} over` : `${over.length} tags over` })] : []),
-        " ›"));
-      const front = press("budget-front", toggle, line, ...(limit ? [budgetBar(total, limit)] : []));
-      front.setAttribute("aria-expanded", "false");
-      node.replaceChildren(front);
-    } else {
-      const back = press("budget-link", toggle, "‹ Back");
-      back.setAttribute("aria-expanded", "true");
-      node.replaceChildren(
-        el("div", { class: "budget-title", text: `Budget · ${monthName(ym, { month: "long", year: "numeric" })}` }),
-        ...(limit ? [summary(), budgetBar(total, limit)] : []),
-        ...[...tags].map(([tag, share]) => {
-          const used = spent.get(tag) || 0;
-          return el("div", { class: "budget-tag" + (used > share ? " over" : "") },
-            el("span", { class: "budget-text" },
-              el("span", { text: tagLabel(tag) }),
-              el("span", {}, el("b", { text: leftText(share - used) }), ` of ${inr(share)}`)),
-            budgetBar(used, share, tagColor(tag)));
-        }),
-        el("div", { class: "budget-foot" }, back, press("budget-link", () => openBudget(ym), "Edit budget")));
+      return;
     }
+
+    const open = expandedBudgets.has(ym);
+    const over = [...tags].filter(([tag, share]) => (spent.get(tag) || 0) > share).map(([tag]) => tag);
+    const more = el("span", { class: "budget-more" });
+    if (open) more.append(" ‹");
+    else {
+      if (over.length) more.append(el("em", { text: over.length === 1 ? `${tagLabel(over[0])} over` : `${over.length} tags over` }));
+      more.append(" ›");
+    }
+    const head = press("budget-head", toggle,
+      el("span", { class: "budget-text" },
+        limit ? el("span", {}, el("strong", { text: leftText(limit - total) }), ` of ${inr(limit)}`) : el("span", { text: "Tag budgets" }),
+        more),
+      ...(limit ? [budgetBar(total, limit)] : []));
+    head.setAttribute("aria-expanded", String(open));
+    node.replaceChildren(head);
+    if (!open) return;
+    node.append(
+      ...[...tags].map(([tag, share]) => {
+        const used = spent.get(tag) || 0;
+        return el("div", { class: "budget-tag" + (used > share ? " over" : "") },
+          el("span", { class: "budget-text" },
+            el("span", { text: tagLabel(tag) }),
+            el("span", {}, el("b", { text: leftText(share - used) }), ` of ${inr(share)}`)),
+          budgetBar(used, share, tagColor(tag)));
+      }),
+      press("budget-edit", () => openBudget(ym), "Edit budget"));
   }
 
-  // Turns edge-on, swaps the face, and turns back, so each side only takes the height it needs.
-  async function toggle() {
-    if (flipping) return;
+  function toggle() {
     if (!budgetFor(ym) && !tagBudgetsFor(ym).size) { openBudget(ym); return; }
-    flipping = true;
-    const face = node.closest(BUDGET_CARDS) || node;
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const turn = (from, to) => still || face.animate(
-      [{ transform: `perspective(900px) rotateX(${from}deg)` }, { transform: `perspective(900px) rotateX(${to}deg)` }],
-      { duration: 130, easing: "ease-in-out" }).finished;
     const focused = node.contains(document.activeElement);
-    await turn(0, 90);
-    if (flippedBudgets.has(ym)) flippedBudgets.delete(ym); else flippedBudgets.add(ym);
+    if (expandedBudgets.has(ym)) expandedBudgets.delete(ym); else expandedBudgets.add(ym);
     paint();
-    if (focused) node.querySelector("[aria-expanded]")?.focus({ preventScroll: true });
-    await turn(-90, 0);
-    flipping = false;
+    if (focused) node.querySelector(".budget-head")?.focus({ preventScroll: true });
   }
 
   node.update = (next) => { if (next) spent = next; paint(); };
@@ -348,7 +334,7 @@ function budgetLine(ym, spent = new Map()) {
   return node;
 }
 
-// Tapping a summary card (not its month picker or a button) flips it.
+// Tapping a summary card (not its month picker or a button) opens or closes its budget.
 document.addEventListener("click", (e) => {
   if (e.target.closest("button, select, input")) return;
   e.target.closest(BUDGET_CARDS)?.querySelector(".budget")?.toggle();
@@ -412,6 +398,7 @@ function openBudget(ym) {
     if (totalChanged || tagsChanged) toast("Budget saved");
     // Every month on screen may carry this budget forward.
     for (const n of document.querySelectorAll(".budget")) n.update();
+    if (Object.keys(tags).length) askToNotify().then(scheduleBudgetCheck);
   }
   card.addEventListener("input", check);
   card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); commit(); } });
@@ -424,9 +411,83 @@ function openBudget(ym) {
   total.focus();
 }
 
+// ---------- budget alerts ----------
+// A notification when under 10% of a tag's budget is left this month. There is no server, so this is
+// checked while the app is open: after any change, and at start-up (for recurring entries).
+const LOW_SHARE = 0.1;
+// One of these, picked at random, heads each notification; {tag} is the tag's name.
+const ALERT_HEADINGS = [
+  "Bhai, {tag} budget ICU mein hai 🚑",
+  "{tag} pe aur kitna udaoge? 👀",
+  "Your wallet called. It's crying 😭",
+  "Paise ped pe nahi ugte, boss 🌳",
+  "{tag} budget is on a strict diet now 🥗",
+  "Abhi toh month baaki hai, mere dost 🗓️",
+  "We need to talk... about {tag} 💔",
+  "Slow down, seth ji 💸",
+  "{tag} budget is packing its bags 🧳",
+  "UPI karne se pehle ek baar socho 🤔",
+  "Mayday! {tag} funds going down 🛬",
+  "Control karo, warna poora week Maggi 🍜",
+];
+const alertHeading = (tag) => ALERT_HEADINGS[Math.floor(Math.random() * ALERT_HEADINGS.length)].replace("{tag}", tagLabel(tag));
+let alertTimer;
+let alertChain = Promise.resolve();
+
+// Waits for a burst of changes (and the "Saved" message) to pass first.
+function scheduleBudgetCheck() {
+  clearTimeout(alertTimer);
+  alertTimer = setTimeout(() => { alertChain = alertChain.then(checkBudgets).catch((err) => console.error(err)); }, 800);
+}
+
+// Each tag is announced once a month (again if its budget changes, or it recovers and runs low anew).
+async function checkBudgets() {
+  const ym = currentYm();
+  const tags = tagBudgetsFor(ym);
+  if (!tags.size) return;
+  const spent = spentByTag(await api("GET", `/api/expenses?month=${ym}`));
+  const sent = readMap("budgetAlerts");
+  const low = [];
+  for (const [tag, share] of tags) {
+    const key = `${ym}|${tag}`;
+    const left = share - (spent.get(tag) || 0);
+    if (left >= share * LOW_SHARE) { delete sent[key]; continue; }
+    if (sent[key] === share) continue;
+    sent[key] = share;
+    const summary = left === 0 ? `${tagLabel(tag)} budget used up` : `${tagLabel(tag)}: ${leftText(left)}`;
+    low.push({ key, summary, title: alertHeading(tag), body: `${summary} (budget ${inr(share)} for ${monthName(ym, { month: "long" })}).` });
+  }
+  try { localStorage.setItem("budgetAlerts", JSON.stringify(sent)); } catch { /* storage full */ }
+  const unsent = [];
+  for (const alert of low) if (!(await notify(alert))) unsent.push(alert.summary);
+  if (unsent.length) toast(unsent.join(" · "));
+}
+
+// A phone notification, if they are allowed here; false otherwise.
+async function notify({ key, title, body }) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return false;
+  const options = { body, tag: `budget-${key}`, icon: "icons/icon-192.png" };
+  try {
+    const worker = await navigator.serviceWorker?.getRegistration();
+    if (worker?.active) await worker.showNotification(title, options);   // Android only allows this way
+    else new Notification(title, options);
+    return true;
+  } catch { return false; }
+}
+
+// Asked when a tag budget is saved: browsers only allow asking right after a tap.
+function askToNotify() {
+  if (!("Notification" in window) || Notification.permission !== "default") return Promise.resolve();
+  return Promise.resolve(Notification.requestPermission()).catch(() => {});
+}
+
 // ---------- data ----------
 // Everything is stored on this phone (see local.js); there is no server and no login.
-const api = (method, path, body) => localApi(method, path, body);
+async function api(method, path, body) {
+  const result = await localApi(method, path, body);
+  if (method !== "GET") scheduleBudgetCheck();
+  return result;
+}
 
 // Opening the app shows the home view; a refresh keeps the screen you were on (it is in the URL hash).
 async function showApp() {
@@ -469,6 +530,7 @@ $("import-file").addEventListener("change", async (e) => {
     const { added, skipped } = await importCsv(await file.text());
     toast(`Restored ${added} entr${added === 1 ? "y" : "ies"}${skipped ? `, skipped ${skipped} already here or invalid` : ""}`);
     await show(homeView());
+    scheduleBudgetCheck();
   } catch (err) { toast(err.message); }
 });
 
@@ -1143,6 +1205,7 @@ async function init() {
   try {
     await localReady();
     await showApp();
+    scheduleBudgetCheck();
   } catch (err) {
     document.body.textContent = `Could not open the storage on this phone: ${err.message}`;
   }

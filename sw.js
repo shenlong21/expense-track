@@ -31,6 +31,15 @@ async function chosenManifest(request) {
   return new Response(await res.text(), { headers: { "Content-Type": "application/manifest+json" } });
 }
 
+// Tapping a budget alert brings the app forward, or opens it.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    const open = list.find((c) => c.url.startsWith(self.registration.scope));
+    return open ? open.focus() : self.clients.openWindow(self.registration.scope);
+  }));
+});
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
