@@ -10,7 +10,7 @@ APP_URL = "https://shenlong21.github.io/expense-track/"
 # Make it with: npx wrangler kv namespace create TOKENS   (then paste the id it prints)
 [[kv_namespaces]]
 binding = "TOKENS"
-id = "PASTE_THE_KV_ID_HERE"
+id = "41e14b7f9ab8484780455a7013879483"
 
 # Secrets (not in this file): npx wrangler secret put GOOGLE_CLIENT_ID
 #                             npx wrangler secret put GOOGLE_CLIENT_SECRET

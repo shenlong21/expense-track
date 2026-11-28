@@ -3,5 +3,5 @@
 // workerUrl: the address of your Cloudflare Worker (worker/), e.g. "https://expenses-drive.yourname.workers.dev".
 // Leave it empty and the app works the same, just without Drive backup.
 const CONFIG = {
-  workerUrl: "",
+  workerUrl: "https://expenses-drive.expenses-drive.workers.dev",
 };
