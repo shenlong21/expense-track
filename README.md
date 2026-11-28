@@ -1,7 +1,7 @@
 # Expense tracker (phone-only PWA)
 
 A tiny installable web app. **All data stays on your phone** (in the browser's IndexedDB). There is no
-server, no account and no login. GitHub Pages only serves the app's files.
+server and no login; the optional Drive backup goes from the phone to your own Drive. GitHub Pages only serves the app's files.
 
 ## Put it online (free, GitHub Pages)
 1. Make this `web` folder the root of a new **public** GitHub repository (the app's code is public; your
@@ -22,6 +22,42 @@ server, no account and no login. GitHub Pages only serves the app's files.
   **Menu → Back up (CSV)** saves a file; **Restore from CSV** loads it again (entries already on the phone
   are skipped, so restoring twice does not duplicate anything). Back up now and then.
 - Anyone who unlocks your phone and opens the app can see the expenses, so rely on your phone's lock.
+
+## Google Drive backup (optional, free)
+The app saves one CSV per month (`Nov 2026.csv`, same columns as **Back up (CSV)**, so **Restore from CSV**
+takes it back) in a Drive folder called **Expenses**. It backs up when you open or leave the app (only if
+a month changed, or the last backup is over a day old) and from **menu → Back up to Drive now**. Only
+changed months are sent. The app can only see the files it made itself (`drive.file`).
+
+A web page alone only gets 1-hour Google sign-ins, so a tiny Cloudflare Worker (`worker/`) keeps Google's
+long-lived token and hands the phone a fresh 1-hour one. Your expenses never pass through the Worker.
+
+### 1. Google Cloud
+1. <https://console.cloud.google.com> → create a project (or reuse an existing one).
+2. **APIs & Services → Library →** enable **Google Drive API**.
+3. **OAuth consent screen:** External; add the scope `https://www.googleapis.com/auth/drive.file`;
+   **Publish app** (In production), otherwise sign-in ends every 7 days. Sign-in shows an
+   "unverified app" notice: *Advanced → Go to …*.
+4. **Credentials → Create credentials → OAuth client ID → Web application.** Authorised redirect URI:
+   `https://expenses-drive.<your-subdomain>.workers.dev/auth/callback`. Keep the client ID and secret.
+
+### 2. Cloudflare Worker (needs Node.js)
+```
+cd worker
+npx wrangler login
+npx wrangler kv namespace create TOKENS        # paste the id into wrangler.toml
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler deploy                            # prints https://expenses-drive.<sub>.workers.dev
+```
+`APP_URL` in `wrangler.toml` must be the app's address, ending in `/`.
+
+### 3. The app
+Set `workerUrl` in `js/config.js` to the Worker's address and push. Then on the phone: **menu → Connect
+Google Drive**. Sign-in only works from the app's real address (`APP_URL`), not from localhost.
+
+Pushes that change `worker/` redeploy it via `.github/workflows/worker.yml` once the repository has the
+secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` ("Edit Cloudflare Workers" template).
 
 ## Budgets
 Tap **+ Set monthly budget** on the home screen to set the month's total and, if you like, share it out by tag.

@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0e1116">   <!-- updated to the header colour by app.js -->
   <meta name="color-scheme" content="light dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- Drive: the app talks to Google's Drive API and to your sign-in Worker (*.workers.dev).
+       If your Worker is on your own domain, add it to connect-src. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://*.workers.dev; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Expenses</title>
   <link rel="manifest" href="manifests/main.webmanifest">   <!-- sw.js answers it with the chosen view's colours -->
   <link rel="icon" href="icons/icon-rounded.svg" type="image/svg+xml">
@@ -31,8 +33,16 @@
         <button id="go-charts" type="button">Analytics</button>
         <button id="go-tags" type="button">Tags</button>
         <button id="go-recurring" type="button">Recurring</button>
+        <div class="theme-row" role="group" aria-label="Theme">
+          <span>Theme</span>
+          <button type="button" data-theme-pick="system" aria-pressed="true">Auto</button>
+          <button type="button" data-theme-pick="light" aria-pressed="false">Light</button>
+          <button type="button" data-theme-pick="dark" aria-pressed="false">Dark</button>
+        </div>
         <button id="export" type="button">Back up (CSV)</button>
         <button id="import" type="button">Restore from CSV</button>
+        <button id="drive-btn" type="button">Connect Google Drive</button>
+        <button id="drive-off" type="button" hidden>Disconnect Google Drive</button>
         <div id="backup-note" class="menu-note"></div>
       </div>
     </header>
@@ -72,6 +82,7 @@
     <button id="toast-action" type="button" hidden></button>
   </div>
 
+  <script src="js/config.js"></script>
   <script src="js/local.js"></script>
   <script src="js/app.js"></script>
   <script src="js/views/notebook.js"></script>
@@ -79,5 +90,6 @@
   <script src="js/views/winui.js"></script>
   <script src="js/views/ios.js"></script>
   <script src="js/tags.js"></script>
+  <script src="js/drive.js"></script>
 </body>
 </html>

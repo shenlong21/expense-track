@@ -83,13 +83,15 @@ function tagRow(t, u) {
 function tagEditor(t, u) {
   const input = el("input", { class: "tg-input", maxlength: "30", autocomplete: "off", "aria-label": "Tag name" });
   input.value = t.name;
+  const fixed = t.name === MISC_TAG;   // Miscellaneous can only be recoloured
+  if (fixed) { input.value = tagLabel(t.name); input.disabled = true; }
   const sw = swatches(t.color);
   const save = el("button", { type: "button", class: "tg-btn", text: t.listed ? "Save" : "Add to my tags" });
   const count = u ? u.count : 0;
   const del = el("button", { type: "button", class: "tg-btn danger", text: count ? `Delete (removes it from ${count})` : "Delete" });
 
   save.addEventListener("click", async () => {
-    const name = cleanTagName(input.value);
+    const name = fixed ? t.name : cleanTagName(input.value);
     if (!name) { toast("Tags use letters, numbers and spaces (up to 30)"); return; }
     if (name !== t.name && isKnownTag(name)) { toast("That tag already exists"); return; }
     try {
@@ -116,5 +118,5 @@ function tagEditor(t, u) {
     await renderTags();
   });
 
-  return el("div", { class: "tg-editor" }, input, sw.node, el("div", { class: "tg-actions" }, del, save));
+  return el("div", { class: "tg-editor" }, input, sw.node, el("div", { class: "tg-actions" }, fixed ? "" : del, save));
 }

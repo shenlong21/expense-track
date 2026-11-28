@@ -47,12 +47,14 @@ function parseAmount(text) {
 // The tags offered while typing an expense. Each has its own colour, used on badges and in the charts.
 const BASE_TAGS = [
   ["rent", "#7c5cff"], ["groceries", "#2e9e5b"], ["travel", "#1f8ef1"], ["shopping", "#e0489b"], ["food", "#f08a24"],
-  ["recurring", "#13b5b1"],
+  ["recurring", "#13b5b1"], ["misc", "#8a93a3"],
 ];
+// Entries with no other tag are Miscellaneous. This tag can be recoloured but never renamed or deleted.
+const MISC_TAG = "misc";
 // The tag new recurring expenses get. The notebook shows its section only on days that have entries in it.
 const RECURRING_TAG = "recurring";
 // Tags you add yourself are kept on this phone, each with the next colour from this palette.
-const TAG_PALETTE = ["#00a5a8", "#c239b3", "#d13438", "#6b8e23", "#ca5010", "#0099bc", "#8e8cd8", "#986f0b"];
+const TAG_PALETTE = ["#d93a3a", "#e2b100", "#8b5a2b", "#9ac43a", "#2c3e91", "#7a2e6e", "#3d4350"];   // red, mustard, brown, lime, navy, plum, charcoal: hues the base tags do not use
 const validTags = (v) => (Array.isArray(v) ? v.filter((t) => Array.isArray(t) && typeof t[0] === "string" && /^#[0-9a-f]{6}$/i.test(t[1])) : []);
 const readJson = (key) => { try { return JSON.parse(localStorage.getItem(key) || "null"); } catch { return null; } };
 // The tag list lives on this phone; the Tags screen adds, recolours, renames and deletes.
@@ -75,6 +77,8 @@ try {
   const rec = TAGS.find(([n, c]) => n === RECURRING_TAG && ["#5f7d95", "#d4a21a"].includes(c.toLowerCase()));
   if (rec) { rec[1] = BASE_TAGS.find(([n]) => n === RECURRING_TAG)[1]; saveTags(); }
 } catch { /* storage blocked */ }
+// Miscellaneous is always in the list.
+if (!TAGS.some(([n]) => n === MISC_TAG)) { TAGS.push(BASE_TAGS.find(([n]) => n === MISC_TAG)); saveTags(); }
 const nextTagColor = () => TAG_PALETTE.find((c) => !TAGS.some((t) => t[1] === c)) || TAG_PALETTE[TAGS.length % TAG_PALETTE.length];
 
 // "  Pets " -> "pets"; null if it is not a valid tag name.
@@ -91,10 +95,12 @@ function addCustomTag(raw, color) {
   return name;
 }
 // Tags are stored in lower case; they are shown like words: "eating out" -> "Eating Out".
-const tagLabel = (tag) => tag.replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+const tagLabel = (tag) => tag === MISC_TAG ? "Miscellaneous" : tag.replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 const tagColor = (tag) => (TAGS.find(([n]) => n === tag) || [, "#8a93a3"])[1];
 
 const isKnownTag = (tag) => TAGS.some(([n]) => n === tag);
+// The tag an expense counts under: its first tag in the list, else its first tag, else Miscellaneous.
+const tagOf = (it) => it.tags.find(isKnownTag) || it.tags[0] || MISC_TAG;
 
 function tagBadge(tag) {
   const b = el("span", { class: "tagbadge", text: tagLabel(tag) });
@@ -256,7 +262,7 @@ function moveTagBudgets(from, to) {
 // Expenses -> Map(tag -> paise spent). Each counts once, under the tag it is listed with.
 function spentByTag(items) {
   const by = new Map();
-  for (const it of items) by.set(sectionKeyOf(it), (by.get(sectionKeyOf(it)) || 0) + it.amount_paise);
+  for (const it of items) by.set(tagOf(it), (by.get(tagOf(it)) || 0) + it.amount_paise);
   return by;
 }
 
@@ -534,7 +540,28 @@ $("import-file").addEventListener("change", async (e) => {
   } catch (err) { toast(err.message); }
 });
 
-$("menu-btn").addEventListener("click", (e) => { e.stopPropagation(); $("backup-note").textContent = backupNote(); $("menu").hidden = !$("menu").hidden; });
+// Google Drive backup (js/drive.js): connect once, then it backs up by itself; the same button
+// then reads "Back up to Drive now".
+function drawDriveMenu() {
+  const on = drive.connected();
+  $("drive-btn").textContent = !drive.configured() ? "Google Drive (not set up)" : on ? "Back up to Drive now" : "Connect Google Drive";
+  $("drive-off").hidden = !on;
+  $("backup-note").textContent = drive.note() || backupNote();
+}
+$("drive-btn").addEventListener("click", async () => {
+  if (!drive.configured()) { toast("Add your Worker address to js/config.js first (see the README)"); return; }
+  if (!drive.connected()) { drive.connect(); return; }
+  await drive.backup({ manual: true });
+});
+$("drive-off").addEventListener("click", async () => {
+  if (!confirm("Stop backing up to Google Drive? The files already in Drive stay there.")) return;
+  await drive.disconnect();
+  toast("Google Drive disconnected");
+});
+// Leaving the app backs up whatever changed (after the notebook has saved its open lines).
+document.addEventListener("visibilitychange", () => { if (document.hidden) setTimeout(() => drive.backup(), 300); });
+
+$("menu-btn").addEventListener("click", (e) => { e.stopPropagation(); drawDriveMenu(); $("menu").hidden = !$("menu").hidden; });
 document.addEventListener("click", () => { $("menu").hidden = true; });
 
 // ---------- editable lines ----------
@@ -703,6 +730,44 @@ function syncThemeColor() {
   document.querySelector('meta[name="theme-color"]').content = `rgb(${mix(r, pr)}, ${mix(g, pg)}, ${mix(b, pb)})`;
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncThemeColor);
+
+// ---------- light / dark ----------
+// The app follows the phone's setting ("Auto") unless Light or Dark is picked in the menu. The dark
+// colours are written in "@media (prefers-color-scheme: dark)" blocks; a pick turns those blocks
+// always on (Dark) or always off (Light) by rewriting their media query.
+const THEMES = ["system", "light", "dark"];
+const themePick = () => { const t = localStorage.getItem("theme"); return THEMES.includes(t) ? t : "system"; };
+const themeMedia = new WeakMap();          // media rule -> its query as written
+function applyTheme() {
+  const pick = themePick();
+  for (const sheet of document.styleSheets) {
+    let rules;
+    try { rules = sheet.cssRules; } catch { continue; }
+    for (const rule of rules) {
+      if (!(rule instanceof CSSMediaRule)) continue;
+      if (!themeMedia.has(rule)) {
+        if (!/prefers-color-scheme/.test(rule.media.mediaText)) continue;
+        themeMedia.set(rule, rule.media.mediaText);
+      }
+      const written = themeMedia.get(rule);
+      const on = "(min-width: 0px)", off = "(max-width: 0px)";   // always true / never true
+      rule.media.mediaText = pick === "system" ? written : written
+        .replace(/\(\s*prefers-color-scheme\s*:\s*dark\s*\)/g, pick === "dark" ? on : off)
+        .replace(/\(\s*prefers-color-scheme\s*:\s*light\s*\)/g, pick === "light" ? on : off);
+    }
+  }
+  document.querySelector('meta[name="color-scheme"]').content = pick === "system" ? "light dark" : pick;
+  document.documentElement.dataset.theme = pick;
+  for (const b of document.querySelectorAll("[data-theme-pick]")) b.setAttribute("aria-pressed", String(b.dataset.themePick === pick));
+  syncThemeColor();
+}
+for (const b of document.querySelectorAll("[data-theme-pick]")) {
+  b.addEventListener("click", () => {
+    try { localStorage.setItem("theme", b.dataset.themePick); } catch { /* storage blocked */ }
+    applyTheme();
+  });
+}
+applyTheme();
 
 async function show(name) {
   history.replaceState(null, "", HOMES.includes(name) ? location.pathname + location.search : `#${name}`);
@@ -1204,8 +1269,11 @@ async function init() {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
   try {
     await localReady();
+    const driveMsg = drive.takeKeyFromUrl();   // back from Google sign-in: "#drive=<key>"
     await showApp();
     scheduleBudgetCheck();
+    if (driveMsg) toast(driveMsg);
+    drive.backup();
   } catch (err) {
     document.body.textContent = `Could not open the storage on this phone: ${err.message}`;
   }

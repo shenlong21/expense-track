@@ -1,18 +1,22 @@
 "use strict";
 
-// Notebook view, written like a notes app. The months run on as one long article, newest first:
-// a big month heading (with the month's total) > a day heading > one section per tag, then the
-// day's total. Each section is plain ruled paper: write on any line, Enter for a new line,
-// Backspace to join lines. Every line with an amount ("Petrol - 3000", "chai 25") is an expense
-// of that tag; the totals follow as you type and the lines save themselves. Lines without an
-// amount stay on the page as plain notes. Write "#food" in a line to move it to that tag, or a
-// date ("28 Oct") on a line + Enter to turn to that day. It edits the same data as the list view.
+// Notebook view: one ruled page per month, newest month first, each month written from day 1 down.
+// Every line is its own row: the day in the left margin (on the first line of each day, like a
+// timeline), a dot in the line's tag colour, then the words. A line with an amount ("chai 25") is an
+// expense and saves itself; a line without one is a note kept on this phone.
+//  - Enter starts a new line on the same day; Backspace at the start of a line joins it to the one above.
+//  - Tap the margin by a line to move it to another day. On the empty last line this is how you write
+//    for a day you missed. Writing a date ("4 Nov") on a line + Enter does the same.
+//  - Tags are written with "#": "chai 25 #food" (any case). While you type "#fo" the rest of the name
+//    shows faintly; tap the line (or Enter / Tab) to take it, or keep typing. A "#word" that is not a
+//    tag stays in the line as written. Lines without a tag are Miscellaneous. Tap the dot to see a line's tag.
 
-const nb = { months: [], loaded: 0, pages: new Map(), monthTotals: new Map(), loading: false, observer: null, dirty: new Set() };
-
-const MISC = "misc";            // the section for lines without a tag
-const LINE = 38;                 // px between the rules; matches .d-area in app.css
-const DRAFTS = "nbDrafts";       // lines without an amount, kept on this phone
+const nb = {
+  months: [], loaded: 0, groups: new Map(), loadingP: null, observer: null, dirty: new Set(),
+  bubble: null, bubbleTimer: 0, suggest: null,
+};
+const LINE = 38;                 // px between the rules; matches .d-line in app.css
+const LAYOUT = "nbLayout";       // { "YYYY-MM-DD": [{ id } | { text, tag }] }: a day's line order, and its notes
 
 // ---------- dates written on a line ----------
 const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august",
@@ -41,19 +45,43 @@ function parseDateLine(text) {
   // A date without a year that lands well in the future means last year.
   if (!y && date - now > 31 * 864e5) { year -= 1; date = new Date(year, mo, d); }
   if (date.getMonth() !== mo || date.getDate() !== d || year < 2000 || year > 2100) return null;
+  if (iso(year, mo, d) > todayStr()) return null;
   return iso(year, mo, d);
 }
 
-// "#food" (or "#misc") in a line -> { key, text without it }; key is null when there is none.
+// ---------- tags written with "#" ----------
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// "#Food", "#eating out", "#miscellaneous" -> { key, text without it }, in any case. Only tags in the
+// list count: any other "#word" is left in the line as written, part of the entry's name.
 function takeTagMark(text) {
-  let key = null;
-  const rest = text.replace(/(^|\s)#([a-z0-9][a-z0-9_&/+-]*)/gi, (all, sp, word) => {
-    const name = word.toLowerCase();
-    if (key || (name !== MISC && !isKnownTag(name))) return all;
-    key = name;
-    return sp;
-  });
-  return { key, text: rest.replace(/\s+/g, " ").trim() };
+  const names = TAGS.map(([n]) => n).sort((a, b) => b.length - a.length);
+  const lower = text.toLowerCase();
+  let best = null;
+  for (const n of names) {
+    for (const word of n === MISC_TAG ? ["miscellaneous", n] : [n]) {
+      const m = new RegExp(`(^|\\s)#${escapeRe(word)}(?=$|[\\s,.;:!?])`).exec(lower);
+      if (m && (!best || m.index < best.index)) best = { index: m.index + m[1].length, len: word.length + 1, key: n };
+    }
+  }
+  if (!best) return { key: null, text: text.trim() };
+  const rest = (text.slice(0, best.index) + text.slice(best.index + best.len)).replace(/\s+/g, " ").trim();
+  return { key: best.key, text: rest };
+}
+
+// What the "#..." just before the caret could become: { start, end, name, rest } or null.
+function tagSuggestion(a) {
+  if (document.activeElement !== a || a.selectionStart !== a.selectionEnd || a.selectionEnd !== a.value.length) return null;
+  const m = /(^|\s)#([^\s#]*)$/.exec(a.value);
+  if (!m || !m[2]) return null;
+  const typed = m[2].toLowerCase();
+  for (const [n] of TAGS) {
+    for (const word of n === MISC_TAG ? [n, "miscellaneous"] : [n]) {
+      if (word.startsWith(typed) && word !== typed) {
+        return { start: m.index + m[1].length, end: a.value.length, name: n, rest: word === n ? n.slice(typed.length) : word.slice(typed.length) };
+      }
+    }
+  }
+  return null;
 }
 
 // A line of the page -> { name, paise } if it is an expense, or null if it is just a note.
@@ -65,7 +93,7 @@ function readLine(line) {
 }
 // Where to tuck the amount away on a written line: the amount and the "-" before it, or null.
 function amountSpot(line) {
-  if (!readLine(line) || takeTagMark(line).key) return null;
+  if (!readLine(line)) return null;
   const p = parseEntry(line);
   let start = p.at, end = p.at + p.len;
   while (start > 0 && /[\s\-:,@]/.test(line[start - 1])) start--;
@@ -73,30 +101,52 @@ function amountSpot(line) {
   return { start, end, paise: p.paise };
 }
 const lineOf = (rec) => `${rec.name} - ${amountText(rec.amount_paise)}`;
+const tagOfRec = tagOf;
+const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-// The section an expense is written under: its first listed tag; an untagged entry made by a
-// recurring payment goes under Recurring; anything else under misc.
-const sectionKeyOf = (it) => it.tags.find(isKnownTag) || (it.recurring && isKnownTag(RECURRING_TAG) ? RECURRING_TAG : MISC);
-const sectionOrder = (key) => (key === MISC ? TAGS.length : TAGS.findIndex(([n]) => n === key));
-const sectionColor = (key) => (key === MISC ? "#8a93a3" : tagColor(key));
-const sectionTitle = (key) => (key === MISC ? "Miscellaneous" : tagLabel(key));
-
-// ---------- notes kept on this phone ----------
-const readDrafts = () => { const d = readJson(DRAFTS); return d && typeof d === "object" ? d : {}; };
-function saveDraft(section, lines) {
-  const all = readDrafts();
-  const k = `${section.page.date}|${section.key}`;
-  if (lines.length) all[k] = lines.join("\n"); else delete all[k];
-  try { localStorage.setItem(DRAFTS, JSON.stringify(all)); } catch { /* storage full */ }
+// ---------- line order and notes, kept on this phone ----------
+const readLayout = () => { const v = readJson(LAYOUT); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; };
+function writeLayout(dates) {
+  const all = readLayout();
+  for (const date of new Set(dates)) {
+    if (!date) continue;
+    const g = nb.groups.get(date.slice(0, 7));
+    const list = g ? rowsOf(g).filter((r) => r.date === date).map((r) => {
+      if (r.rec) return { id: r.rec.id };
+      const text = r.area.value.trim();
+      return text ? { text, tag: r.tag } : null;
+    }).filter(Boolean) : [];
+    if (list.some((e) => e.text !== undefined) || (list.length > 1)) all[date] = list; else delete all[date];
+  }
+  try { localStorage.setItem(LAYOUT, JSON.stringify(all)); } catch { /* storage full */ }
+}
+// Notes from the earlier notebook ("date|section" -> lines) come over once, under their tag.
+function migrateDrafts() {
+  const old = readJson("nbDrafts");
+  if (!old) return;
+  if (typeof old === "object") {
+    const all = readLayout();
+    for (const [k, text] of Object.entries(old)) {
+      const [date, key] = k.split("|");
+      if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) continue;
+      const tag = key && isKnownTag(key) ? key : MISC_TAG;
+      const notes = text.split("\n").map((s) => s.trim()).filter(Boolean).map((t) => ({ text: t, tag }));
+      if (notes.length) all[date] = [...(Array.isArray(all[date]) ? all[date] : []), ...notes];
+    }
+    try { localStorage.setItem(LAYOUT, JSON.stringify(all)); } catch { return; }
+  }
+  try { localStorage.removeItem("nbDrafts"); } catch { /* storage blocked */ }
 }
 
 // ---------- loading ----------
 async function renderNotebook() {
+  migrateDrafts();
   const list = await api("GET", "/api/months");
   const months = new Set(list.map((m) => m.month));
   months.add(currentYm());
+  for (const [date, l] of Object.entries(readLayout())) if (Array.isArray(l) && l.some((e) => e && e.text)) months.add(date.slice(0, 7));
   nb.months = [...months].sort().reverse();
-  if (!nb.loaded) nb.loaded = Math.min(2, nb.months.length);
+  nb.loaded = Math.min(Math.max(nb.loaded, 2), nb.months.length);
   await loadNotebook();
 }
 
@@ -104,37 +154,43 @@ async function loadNotebook() {
   const yms = nb.months.slice(0, nb.loaded);
   const chunks = await Promise.all(yms.map((ym) => api("GET", `/api/expenses?month=${ym}`)));
   $("nb-page").replaceChildren();
-  nb.pages = new Map();
-  nb.monthTotals = new Map();
-  const today = ensureDay(todayStr());
-  addItems(chunks.flat(), yms);
-  const first = today.body.querySelector(".d-area");
-  if (first) first.placeholder = "write here, like: chai 25";
+  nb.groups = new Map();
+  yms.forEach((ym, i) => fillMonth(ym, chunks[i]));
+  updateTotals();
   drawMore();
 }
 
-// Pages newest first; within a section, lines in the order they were written, then the notes.
-function addItems(items, yms) {
-  const touched = new Set();
-  for (const it of [...items].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id - b.id))) {
-    const section = ensureSection(ensureDay(it.date), sectionKeyOf(it));
-    section.records.push(it);
-    touched.add(section);
+function fillMonth(ym, items) {
+  const g = ensureMonth(ym);
+  const layout = readLayout();
+  const byDate = new Map();
+  for (const it of items) { if (!byDate.has(it.date)) byDate.set(it.date, []); byDate.get(it.date).push(it); }
+  const dates = new Set([...byDate.keys(), ...Object.keys(layout).filter((d) => d.slice(0, 7) === ym)]);
+  for (const date of [...dates].sort()) {
+    const recs = (byDate.get(date) || []).sort((a, b) => a.id - b.id);
+    const plan = Array.isArray(layout[date]) ? layout[date] : [];
+    const used = new Set();
+    const lines = [];
+    for (const e of plan) {
+      if (!e) continue;
+      if (e.id != null) {
+        const r = recs.find((x) => x.id === e.id);
+        if (r && !used.has(r)) { used.add(r); lines.push({ rec: r }); }
+      } else if (typeof e.text === "string" && e.text.trim()) {
+        lines.push({ text: e.text, tag: isKnownTag(e.tag) ? e.tag : MISC_TAG });
+      }
+    }
+    const rest = recs.filter((r) => !used.has(r)).map((rec) => ({ rec }));
+    // Notes brought over from the old notebook sat under the expenses; new expenses go at the end.
+    const all = plan.some((e) => e && e.id != null) ? [...lines, ...rest] : [...rest, ...lines];
+    for (const l of all) {
+      const row = l.rec ? makeRow({ date, rec: l.rec, text: lineOf(l.rec), tag: tagOfRec(l.rec) }) : makeRow({ date, text: l.text, tag: l.tag });
+      placeRow(g, row);
+    }
   }
-  const drafts = new Map();
-  for (const [k, text] of Object.entries(readDrafts())) {
-    const [date, key] = k.split("|");
-    if (!yms.includes(date.slice(0, 7)) || typeof text !== "string") continue;
-    const section = ensureSection(ensureDay(date), key === MISC || isKnownTag(key) ? key : MISC);
-    drafts.set(section, [...(drafts.get(section) || []), text]);
-    touched.add(section);
-  }
-  for (const s of touched) {
-    s.area.value = [...s.records.map(lineOf), ...(drafts.get(s) || [])].join("\n");
-    fit(s);
-  }
-  updateTotals();
-  drawGaps();
+  ensureTrailing(g);
+  drawMargins(g);
+  for (const r of rowsOf(g)) { fit(r); drawShow(r); }
 }
 
 // Older months come in as you scroll down to them (the button is there too).
@@ -155,345 +211,477 @@ function drawMore() {
   nb.observer.observe(more);         // observing again re-checks, so a short month keeps loading
 }
 
-async function loadOlder() {
-  if (nb.loading || nb.loaded >= nb.months.length) return;
-  nb.loading = true;
-  try {
-    const ym = nb.months[nb.loaded];
-    const items = await api("GET", `/api/expenses?month=${ym}`);
-    nb.loaded += 1;
-    addItems(items, [ym]);
-  } catch { /* signed out */ }
-  nb.loading = false;
-  drawMore();
+function loadOlder() {
+  if (nb.loadingP) return nb.loadingP;
+  if (nb.loaded >= nb.months.length) return Promise.resolve();
+  nb.loadingP = (async () => {
+    try {
+      const ym = nb.months[nb.loaded];
+      const items = await api("GET", `/api/expenses?month=${ym}`);
+      nb.loaded += 1;
+      fillMonth(ym, items);
+      updateTotals();
+    } catch { /* signed out */ }
+  })().finally(() => { nb.loadingP = null; drawMore(); });
+  return nb.loadingP;
 }
 
-// ---------- the article: month heading > day heading > tag sections ----------
+// Moving a line to a month further back loads the months down to it first.
+async function loadUpTo(ym) {
+  if (!nb.months.includes(ym)) {
+    nb.months.push(ym);
+    nb.months.sort().reverse();
+    if (nb.months.indexOf(ym) < nb.loaded) { nb.loaded += 1; ensureMonth(ym); return; }  // nothing stored there yet
+  }
+  while (nb.months.indexOf(ym) >= nb.loaded) {
+    const before = nb.loaded;
+    await loadOlder();
+    if (nb.loaded === before) return;
+  }
+}
+
+// ---------- the month pages ----------
 function ensureMonth(ym) {
+  let g = nb.groups.get(ym);
+  if (g) return g;
   const page = $("nb-page");
-  const groups = [...page.querySelectorAll(":scope > .d-monthgroup")];
-  const found = groups.find((g) => g.dataset.ym === ym);
-  if (found) return found;
   const total = el("span", { class: "d-monthtotal" });
-  nb.monthTotals.set(ym, total);
-  const group = el("section", { class: "d-monthgroup", "data-ym": ym },
+  const sheet = el("div", { class: "d-sheet" });
+  const node = el("section", { class: "d-monthgroup", "data-ym": ym },
     el("h2", { class: "d-month" }, el("span", { class: "d-monthname", text: monthName(ym, { month: "long", year: "numeric" }) }), total),
-    budgetLine(ym));
-  const before = groups.find((g) => g.dataset.ym < ym);
-  if (before) before.before(group); else page.append(group);
-  return group;
+    budgetLine(ym), sheet);
+  g = { ym, node, sheet, total };
+  nb.groups.set(ym, g);
+  const before = [...page.querySelectorAll(":scope > .d-monthgroup")].find((n) => n.dataset.ym < ym);
+  if (before) before.before(node); else page.append(node);
+  return g;
+}
+const rowsOf = (g) => [...g.sheet.children].map((n) => n.row).filter(Boolean);
+const groupOf = (row) => nb.groups.get(row.date.slice(0, 7));
+const isBlank = (row) => !row.rec && !row.area.value.trim();
+// The empty line at the end of this month's page, dated today, where new lines are written.
+function trailingRow() {
+  const g = nb.groups.get(currentYm());
+  const last = g && rowsOf(g).pop();
+  return last && last.date === todayStr() && isBlank(last) ? last : null;
 }
 
-// Every page is laid out with a section per tag (but Recurring), ready to write in, like a notes template.
-function ensureDay(date) {
-  let page = nb.pages.get(date);
-  if (page) return page;
-  const month = ensureMonth(date.slice(0, 7));
-  const [y, m, d] = date.split("-").map(Number);
-  const when = new Date(y, m - 1, d);
-  const total = el("span", { class: "d-totalamt" });
-  const body = el("div", { class: "d-body" });
-  const head = el("h3", { class: "d-head" },
-    el("span", { class: "d-date", text: when.toLocaleDateString("en-IN", { day: "numeric", month: "long" }) }),
-    el("span", { class: "d-weekday", text: when.toLocaleDateString("en-IN", { weekday: "long" }) }));
-  if (date === todayStr()) head.append(el("span", { class: "d-today", text: "today" }));
-  const node = el("article", { class: "d-page", "data-date": date }, head, body,
-    el("div", { class: "d-total" }, el("span", { text: "Total" }), total));
-  page = { date, node, body, total, sections: new Map() };
-  nb.pages.set(date, page);
-
-  const siblings = [...month.querySelectorAll(":scope > .d-page")];
-  const before = siblings.find((p) => p.dataset.date < date);
-  if (before) before.before(node); else month.append(node);
-  // Recurring payments are written in for you, so their section only appears on days that have one.
-  for (const [name] of TAGS) if (name !== RECURRING_TAG) ensureSection(page, name);
-  ensureSection(page, MISC);
-  return page;
+function ensureTrailing(g) {
+  if (!g || g.ym !== currentYm()) return;
+  let last = trailingRow();
+  if (!last) {
+    last = makeRow({ date: todayStr(), tag: MISC_TAG });
+    g.sheet.append(last.node);
+    drawMargins(g);
+    fit(last);
+  }
+  for (const r of rowsOf(g)) r.area.placeholder = r === last ? "write here, like: chai 25 #food" : "";
 }
 
-function ensureSection(page, key, lines = 2) {
-  let section = page.sections.get(key);
-  if (section) return section;
-  const total = el("span", { class: "d-sectotal" });
-  const hint = el("span", { class: "d-hint" });
+function makeRow(o) {
   const area = el("textarea", {
-    class: "d-area", rows: "1", autocomplete: "off", autocapitalize: "sentences", spellcheck: "false",
-    enterkeyhint: "enter", "aria-label": `${sectionTitle(key)} on ${page.date}`,
+    class: "d-line", rows: "1", autocomplete: "off", autocapitalize: "sentences", spellcheck: "false", enterkeyhint: "enter",
   });
-  const mirror = el("div", { class: "d-mirror", "aria-hidden": "true" });
-  const node = el("section", { class: "d-sec", "data-key": key },
-    el("h4", { class: "d-sechead", text: sectionTitle(key) }), el("div", { class: "d-paper" }, mirror, area),
-    el("div", { class: "d-secfoot" }, hint, total));
-  node.style.setProperty("--tc", sectionColor(key));
-  section = { key, tag: key === MISC ? null : key, page, node, area, mirror, total, hint, min: lines, records: [], chain: Promise.resolve(), timer: 0 };
-  page.sections.set(key, section);
-  const order = sectionOrder(key);
-  const after = [...page.sections.values()].find((s) => s !== section && sectionOrder(s.key) > order);
-  if (after) after.node.before(node); else page.body.append(node);
-  wireArea(section);
-  fit(section);
-  return section;
+  area.value = o.text || "";
+  const margin = el("button", { type: "button", class: "d-margin" });
+  const dot = el("button", { type: "button", class: "d-dot" });
+  const show = el("div", { class: "d-show", "aria-hidden": "true" });
+  const node = el("div", { class: "d-row" }, margin, dot, el("div", { class: "d-write" }, show, area));
+  const row = {
+    date: o.date, rec: o.rec || null, tag: o.tag || MISC_TAG, recTag: o.rec ? o.tag : null,
+    node, area, margin, dot, show, chain: Promise.resolve(), timer: 0, unsaid: false,
+  };
+  node.row = row;
+  paintDot(row);
+  wireRow(row);
+  return row;
 }
 
-// The paper grows with what is written, keeping one empty line to write on below it.
-function fit(section) {
-  const a = section.area;
+// Rows run by date; a row is put after `after` when given, otherwise last on its day
+// (but above the empty line for today).
+function placeRow(g, row, after) {
+  row.node.dataset.date = row.date;
+  if (after && after.node.parentNode === g.sheet) { after.node.after(row.node); return; }
+  const rows = rowsOf(g).filter((r) => r !== row);
+  const trail = trailingRow();
+  const next = rows.find((r) => r.date > row.date || (r === trail && r.date === row.date));
+  if (next) next.node.before(row.node); else g.sheet.append(row.node);
+}
+
+// The margin: the day on the first line of each day, a mark on the margin rule, like a timeline.
+function drawMargins(g) {
+  if (!g) return;
+  let prev = null;
+  const today = todayStr();
+  for (const r of rowsOf(g)) {
+    const first = r.date !== prev;
+    prev = r.date;
+    r.node.dataset.date = r.date;
+    r.node.classList.toggle("first", first);
+    r.node.classList.toggle("today", r.date === today);
+    const [y, m, d] = r.date.split("-").map(Number);
+    const when = new Date(y, m - 1, d);
+    if (first) r.margin.replaceChildren(el("b", { text: String(d) }));
+    else r.margin.replaceChildren();
+    r.margin.setAttribute("aria-label", `${when.toLocaleDateString("en-IN", { day: "numeric", month: "long" })}. Move this line to another day`);
+  }
+}
+
+// The text box grows a ruled line at a time with what is written.
+function fit(row) {
+  const a = row.area;
   if (!a.isConnected) return;
   const y = window.scrollY;
   a.style.height = "0";
-  const extra = a.value === "" || a.value.endsWith("\n") ? 0 : LINE;
-  a.style.height = `${Math.max(section.min * LINE, a.scrollHeight + extra)}px`;
+  a.style.height = `${Math.max(LINE, Math.ceil((a.scrollHeight - 1) / LINE) * LINE)}px`;
   if (window.scrollY !== y) window.scrollTo(0, y);
-  drawMirror(section);
 }
 
-// What you see is a copy of the text drawn under the (see-through) text box: written lines show
-// the amount on the right of their first row, while the line you are on shows exactly what you typed.
-// Each formatted line keeps the height its plain text has in the box, so the lines stay lined up.
-function drawMirror(section) {
-  const a = section.area;
-  let from = -1, to = -1;
-  if (document.activeElement === a) {
-    from = a.value.slice(0, a.selectionStart).split("\n").length - 1;
-    to = a.value.slice(0, a.selectionEnd).split("\n").length - 1;
-  }
-  const lines = a.value.split("\n");
-  const rows = lines.map((line) => el("div", { class: "d-ml", text: line || "\u200b" }));
-  section.mirror.replaceChildren(...rows);
-  // The plain rows above wrap exactly like the text box; read their heights before formatting.
-  const spots = lines.map((line, i) => (i >= from && i <= to ? null : amountSpot(line)));
-  const raw = rows.map((row, i) => (spots[i] ? row.offsetHeight : 0));
-  lines.forEach((line, i) => {
-    const spot = spots[i];
-    if (!spot) return;
-    const amt = inr(spot.paise);
-    const hidden = (lead) => el("span", { class: lead ? "d-hide lead" : "d-hide", text: line.slice(spot.start, spot.end) });
-    // Amount on the right of the row the line starts on; a trailing amount is dropped from the
-    // text so it can't push the words onto an extra row.
-    const top = el("div", { class: "d-ml" }, el("span", { class: "d-mamt", text: amt }), line.slice(0, spot.start),
-      ...(spot.end < line.length ? [hidden(!spot.start), line.slice(spot.end)] : []));
-    section.mirror.replaceChild(top, rows[i]);
-    if (top.offsetHeight <= raw[i]) {
-      top.style.minHeight = `${raw[i]}px`;
-      const lead = top.querySelector(".d-hide.lead");
-      if (lead && raw[i] <= LINE) lead.remove(); // "25 water can": close the gap when it fits one row
-      return;
-    }
-    // Rare: the amount on the first row would take an extra row; keep it at the end instead.
-    const end = el("div", { class: "d-ml" }, line.slice(0, spot.start), hidden(!spot.start), line.slice(spot.end),
-      el("span", { class: "d-mamt end", text: amt }));
-    section.mirror.replaceChild(end, top);
-  });
-}
-document.addEventListener("selectionchange", () => {
-  const a = document.activeElement;
-  if (!a || !a.classList.contains("d-area")) return;
-  for (const p of nb.pages.values()) for (const s of p.sections.values()) if (s.area === a) drawMirror(s);
-});
-window.addEventListener("resize", () => { for (const p of nb.pages.values()) for (const s of p.sections.values()) fit(s); });
-
-function updateTotals() {
-  const day = new Map();
-  const month = new Map();
-  const byTag = new Map();       // month -> Map(tag -> paise), for the budgets
-  const add = (map, k, v) => map.set(k, (map.get(k) || 0) + v);
-  for (const [date, page] of nb.pages) {
-    for (const s of page.sections.values()) {
-      let sum = 0, notes = 0;
-      for (const line of s.area.value.split("\n")) {
-        const mark = takeTagMark(line);
-        const parsed = readLine(mark.text);
-        if (parsed) {
-          sum += parsed.paise;
-          const ym = date.slice(0, 7);
-          if (!byTag.has(ym)) byTag.set(ym, new Map());
-          add(byTag.get(ym), mark.key || s.key, parsed.paise);
-        }
-        else if (line.trim() && !parseDateLine(line)) notes += 1;
-      }
-      s.total.textContent = sum ? inr(sum) : "";
-      s.hint.textContent = notes ? `${notes} line${notes === 1 ? "" : "s"} without an amount` : "";
-      add(day, date, sum);
-      add(month, date.slice(0, 7), sum);
-    }
-    page.total.textContent = day.get(date) ? inr(day.get(date)) : "";
-  }
-  for (const [ym, node] of nb.monthTotals) node.textContent = inr(month.get(ym) || 0);
-  for (const node of $("nb-page").querySelectorAll(".budget")) node.update(byTag.get(node.dataset.ym) || new Map());
+// Under the (see-through) text box: a line you are not on shows its amount on the right;
+// the line you are on shows the rest of a tag you are typing, faintly.
+function drawShow(row) {
+  const a = row.area;
+  const focused = document.activeElement === a;
+  const sug = focused ? tagSuggestion(a) : null;
+  if (nb.suggest && nb.suggest.row === row && !sug) nb.suggest = null;
+  if (sug) nb.suggest = { row, ...sug };
+  const spot = focused ? null : amountSpot(a.value);
+  row.node.classList.toggle("fmt", !!spot);
+  if (sug) {
+    row.show.replaceChildren(el("span", { class: "d-ghostlead", text: a.value }), el("span", { class: "d-ghost", text: sug.rest }));
+  } else if (spot) {
+    const v = a.value;
+    const words = (v.slice(0, spot.start) + " " + v.slice(spot.end)).replace(/\s+/g, " ").trim();
+    row.show.replaceChildren(el("span", { class: "d-amt", text: inr(spot.paise) }), words);
+  } else row.show.replaceChildren();
 }
 
-// Write a date on a line and the notebook opens that day's page, at the same tag.
-function gotoPage(date, key) {
-  const page = ensureDay(date);
-  const section = ensureSection(page, key);
-  updateTotals();
-  drawGaps();
-  const a = section.area;
-  if (a.value && !a.value.endsWith("\n")) { a.value += "\n"; fit(section); }
-  a.focus();
+function takeSuggestion(row) {
+  const s = nb.suggest;
+  if (!s || s.row !== row) return false;
+  const a = row.area;
+  a.value = `${a.value.slice(0, s.start)}#${s.name} `;
   a.setSelectionRange(a.value.length, a.value.length);
-  page.node.scrollIntoView({ behavior: "smooth", block: "center" });
+  nb.suggest = null;
+  paintPending(row);
+  fit(row);
+  drawShow(row);
+  updateTotals();
+  schedule(row);
+  return true;
 }
 
-// ---------- days with nothing written ----------
-// A missed day has no page; between the pages around it there is an "Add 4 November" pill
-// (one per missed day, in order) that opens a blank page for it.
-const isoOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-function drawGaps() {
-  for (const g of $("nb-page").querySelectorAll(".d-gap")) g.remove();
-  const dates = [...nb.pages.keys()].sort().reverse();
-  for (let i = 0; i + 1 < dates.length; i++) {
-    const [y, m, d] = dates[i + 1].split("-").map(Number);
-    for (let day = new Date(y, m - 1, d + 1); isoOf(day) < dates[i]; day.setDate(day.getDate() + 1)) {
-      const date = isoOf(day);
-      const month = ensureMonth(date.slice(0, 7));
-      const older = [...month.querySelectorAll(":scope > .d-page, :scope > .d-gap")].find((p) => p.dataset.date < date);
-      const pill = gapPill(date, day);
-      if (older) older.before(pill); else month.append(pill);
-    }
-  }
+// ---------- the tag dot ----------
+// The dot follows a "#tag" written on the line straight away; the line is saved with it when you leave it.
+function pendingTag(row) {
+  const mark = takeTagMark(row.area.value);
+  return mark.key || row.tag;
 }
-function gapPill(date, when) {
-  const btn = el("button", { type: "button", class: "d-gap", "data-date": date },
-    el("span", { class: "d-gapplus", "aria-hidden": "true", text: "+" }),
-    el("span", { text: `Add ${when.toLocaleDateString("en-IN", { day: "numeric", month: "long" })}` }));
-  btn.addEventListener("click", () => {
-    // The page opens blank; tap the section to write in, like any other day.
-    const page = ensureDay(date);
-    drawGaps();
-    updateTotals();
-    page.node.scrollIntoView({ behavior: "smooth", block: "start" });
-  });
-  return btn;
+function paintDot(row, tag = row.tag) {
+  row.dot.style.setProperty("--tc", tagColor(tag));
+  row.dot.setAttribute("aria-label", `Tag: ${tagLabel(tag)}`);
+}
+const paintPending = (row) => paintDot(row, pendingTag(row));
+
+function showBubble(row) {
+  if (!nb.bubble) {
+    nb.bubble = el("div", { class: "d-bubble", role: "status" });
+    $("view-notebook").append(nb.bubble);
+  }
+  const b = nb.bubble;
+  const tag = pendingTag(row);
+  b.style.setProperty("--tc", tagColor(tag));
+  b.replaceChildren(el("i"), tagLabel(tag));
+  const r = row.dot.getBoundingClientRect();
+  b.style.left = `${Math.max(8, r.left - 10)}px`;
+  b.style.top = `${r.top - 6}px`;
+  b.hidden = false;
+  clearTimeout(nb.bubbleTimer);
+  nb.bubbleTimer = setTimeout(hideBubble, 2200);
+}
+function hideBubble() { if (nb.bubble) nb.bubble.hidden = true; }
+window.addEventListener("scroll", hideBubble, { passive: true });
+
+// ---------- totals ----------
+function updateTotals() {
+  for (const g of nb.groups.values()) {
+    let sum = 0;
+    const byTag = new Map();       // for the budgets
+    for (const r of rowsOf(g)) {
+      const mark = takeTagMark(r.area.value);
+      const p = readLine(mark.text);
+      if (!p) continue;
+      const tag = mark.key || r.tag;
+      sum += p.paise;
+      byTag.set(tag, (byTag.get(tag) || 0) + p.paise);
+    }
+    g.total.textContent = inr(sum);
+    const budget = g.node.querySelector(":scope > .budget");
+    if (budget && budget.update) budget.update(byTag);
+  }
 }
 
 // ---------- writing ----------
-function wireArea(section) {
-  const a = section.area;
-  a.addEventListener("input", (e) => {
-    fit(section);
+function wireRow(row) {
+  const a = row.area;
+  a.addEventListener("input", () => {
+    if (/[\r\n]/.test(a.value)) { splitPasted(row); return; }
+    fit(row);
+    paintPending(row);
+    drawShow(row);
     updateTotals();
-    if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") flush(section, true);
-    else schedule(section);
+    schedule(row);
   });
-  a.addEventListener("blur", () => { drawMirror(section); flush(section, true); });
-  a.addEventListener("focus", () => drawMirror(section));
-  a.addEventListener("keydown", (e) => {
-    const v = a.value, pos = a.selectionStart;
-    if (e.key === "Enter") {
-      const start = v.lastIndexOf("\n", pos - 1) + 1;
-      const end = v.indexOf("\n", pos) < 0 ? v.length : v.indexOf("\n", pos);
-      const date = parseDateLine(v.slice(start, end));
-      if (!date) return;
-      e.preventDefault();
-      a.value = v.slice(0, start) + v.slice(end + 1);
-      fit(section);
-      updateTotals();
-      gotoPage(date, section.key);
-    } else if ((e.key === "ArrowDown" && !v.includes("\n", pos)) || (e.key === "ArrowUp" && !v.slice(0, pos).includes("\n"))) {
-      // Past the first or last line: on to the next section, like one long page.
-      const all = [...$("nb-page").querySelectorAll(".d-area")];
-      const next = all[all.indexOf(a) + (e.key === "ArrowUp" ? -1 : 1)];
-      if (!next) return;
-      e.preventDefault();
-      next.focus();
-      const at = e.key === "ArrowUp" ? next.value.length : 0;
-      next.setSelectionRange(at, at);
+  a.addEventListener("focus", () => drawShow(row));
+  a.addEventListener("blur", () => {
+    if (nb.suggest && nb.suggest.row === row) nb.suggest = null;
+    drawShow(row);
+    flush(row, true, true);
+  });
+  // Tapping the line while a tag shows faintly fills it in.
+  a.addEventListener("click", () => { if (nb.suggest && nb.suggest.row === row) takeSuggestion(row); else drawShow(row); });
+  a.addEventListener("keydown", (e) => onKey(row, e));
+  a.addEventListener("keyup", (e) => { if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End") drawShow(row); });
+  row.margin.addEventListener("click", () => openCalendar(row.margin, row.date, (d) => moveRow(row, d)));
+  // Keep the keyboard up when the dot is tapped while writing.
+  row.dot.addEventListener("mousedown", (e) => { if (document.activeElement === a) e.preventDefault(); });
+  row.dot.addEventListener("click", () => showBubble(row));
+}
+
+function neighbour(row, step) {
+  const all = [...$("nb-page").querySelectorAll(".d-row")];
+  const n = all[all.indexOf(row.node) + step];
+  return n ? n.row : null;
+}
+function focusRow(row, at) {
+  row.area.focus();
+  const pos = at === "end" ? row.area.value.length : 0;
+  row.area.setSelectionRange(pos, pos);
+  drawShow(row);
+}
+
+function onKey(row, e) {
+  const a = row.area, v = a.value, pos = a.selectionStart, end = a.selectionEnd;
+  if (e.isComposing) return;
+  if ((e.key === "Tab" && !e.shiftKey) && nb.suggest && nb.suggest.row === row) { e.preventDefault(); takeSuggestion(row); return; }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (nb.suggest && nb.suggest.row === row) { takeSuggestion(row); return; }
+    const date = parseDateLine(v);
+    if (date) {
+      a.value = "";
+      fit(row);
+      moveRow(row, date);
+      return;
     }
+    if (!v.trim()) return;
+    const after = v.slice(end);
+    a.value = v.slice(0, pos);
+    fit(row);
+    const g = groupOf(row);
+    const next = makeRow({ date: row.date, text: after.trim() ? after : "", tag: after.trim() ? row.tag : MISC_TAG });
+    placeRow(g, next, row);
+    drawMargins(g);
+    ensureTrailing(g);
+    fit(next);
+    focusRow(next, "start");
+    next.node.scrollIntoView({ block: "nearest" });
+    paintPending(row);
+    drawShow(row);
+    flush(row, true);
+    if (after.trim()) schedule(next);
+    updateTotals();
+  } else if (e.key === "Backspace" && pos === 0 && end === 0) {
+    const prev = neighbour(row, -1);
+    if (!prev || groupOf(prev) !== groupOf(row)) return;
+    e.preventDefault();
+    if (row === trailingRow()) { focusRow(prev, "end"); return; }
+    const join = prev.area.value.length;
+    prev.area.value += v;
+    removeRow(row);
+    fit(prev);
+    prev.area.focus();
+    prev.area.setSelectionRange(join, join);
+    paintPending(prev);
+    drawShow(prev);
+    updateTotals();
+    schedule(prev);
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    const oneRow = a.offsetHeight <= LINE;
+    const up = e.key === "ArrowUp";
+    if (!oneRow && !(up ? pos === 0 : pos === v.length)) return;
+    const other = neighbour(row, up ? -1 : 1);
+    if (!other) return;
+    e.preventDefault();
+    focusRow(other, up ? "end" : "start");
+    other.node.scrollIntoView({ block: "nearest" });
+  }
+}
+
+// Text pasted with line breaks becomes one row per line.
+function splitPasted(row) {
+  const parts = row.area.value.split(/\r?\n|\r/);
+  row.area.value = parts[0];
+  const g = groupOf(row);
+  let at = row;
+  for (const text of parts.slice(1)) {
+    if (!text.trim()) continue;
+    const r = makeRow({ date: row.date, text, tag: MISC_TAG });
+    placeRow(g, r, at);
+    fit(r);
+    paintPending(r);
+    drawShow(r);
+    schedule(r);
+    at = r;
+  }
+  drawMargins(g);
+  fit(row);
+  paintPending(row);
+  focusRow(at, "end");
+  updateTotals();
+  schedule(row);
+}
+
+// Move a line to another day. The empty line for today stays where it is: a new line opens on
+// that day instead, ready to write in (this is how a missed day gets its entries).
+async function moveRow(row, date) {
+  if (!date || date === row.date) { focusRow(row, "end"); return; }
+  const ym = date.slice(0, 7);
+  await loadUpTo(ym);
+  const g = ensureMonth(ym);
+  const oldDate = row.date, oldG = groupOf(row);
+  let target = row;
+  if (isBlank(row) && row === trailingRow()) target = makeRow({ date, tag: MISC_TAG });
+  target.date = date;
+  placeRow(g, target);
+  drawMargins(g);
+  if (oldG && oldG !== g) drawMargins(oldG);
+  ensureTrailing(nb.groups.get(currentYm()));
+  fit(target);
+  updateTotals();
+  focusRow(target, "end");
+  target.node.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (target === row && !isBlank(row)) flush(row, true);
+  writeLayout([oldDate, date]);
+}
+
+// Take a line off the page; an expense on it is struck out (with Undo).
+function removeRow(row) {
+  clearTimeout(row.timer);
+  nb.dirty.delete(row);
+  const g = groupOf(row);
+  row.node.remove();
+  drawMargins(g);
+  writeLayout([row.date]);
+  const rec = row.rec;
+  row.rec = null;
+  if (rec) row.chain = row.chain.then(() => strikeOut(row, rec)).catch((err) => toast(err.message));
+  ensureTrailing(g);
+}
+
+async function strikeOut(row, rec) {
+  await api("DELETE", `/api/expenses/${rec.id}`);
+  const tag = row.recTag || tagOfRec(rec);
+  toast(`Struck out ${rec.name}`, "Undo", async () => {
+    let r = row;
+    if (row.node.isConnected && !row.rec) r.area.value = lineOf(rec);
+    else {
+      const g = nb.groups.get(rec.date.slice(0, 7));
+      if (!g) return;
+      r = makeRow({ date: rec.date, text: lineOf(rec), tag });
+      placeRow(g, r);
+      drawMargins(g);
+    }
+    r.tag = tag;
+    paintDot(r);
+    fit(r);
+    drawShow(r);
+    updateTotals();
+    flush(r);
+    await r.chain;
   });
 }
 
-function schedule(section) {
-  nb.dirty.add(section);
-  clearTimeout(section.timer);
-  section.timer = setTimeout(() => flush(section), 1200);
+function schedule(row) {
+  nb.dirty.add(row);
+  clearTimeout(row.timer);
+  row.timer = setTimeout(() => flush(row), 1200);
 }
 
 // The pause timer saves quietly; "Saved" is shown once you are done with the line (Enter, leaving
-// the paper, or leaving the app), not on every pause while typing.
-function flush(section, announce = false) {
-  clearTimeout(section.timer);
-  nb.dirty.delete(section);
-  section.chain = section.chain.then(() => save(section, announce)).catch((err) => { if (err.message !== "Signed out") toast(err.message); });
+// the line, or leaving the app), not on every pause while typing.
+function flush(row, announce = false, leaving = false) {
+  clearTimeout(row.timer);
+  nb.dirty.delete(row);
+  row.chain = row.chain.then(() => save(row, announce))
+    .then(() => { if (leaving) tidy(row); })
+    .catch((err) => { if (err.message !== "Signed out") toast(err.message); });
 }
 // Leaving the app saves what is still waiting.
-document.addEventListener("visibilitychange", () => { if (document.hidden) for (const s of [...nb.dirty]) flush(s, true); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) for (const r of [...nb.dirty]) flush(r, true); });
+window.addEventListener("resize", () => { for (const g of nb.groups.values()) for (const r of rowsOf(g)) fit(r); });
 
-function appendLine(section, text) {
-  const a = section.area;
-  a.value = a.value.replace(/\n*$/, "") ? `${a.value.replace(/\n*$/, "")}\n${text}` : text;
-  fit(section);
+// An empty line you have left goes away (the one for today stays, to write on).
+function tidy(row) {
+  if (!row.node.isConnected || document.activeElement === row.area) return;
+  const g = groupOf(row);
+  if (isBlank(row) && row !== trailingRow()) {
+    row.node.remove();
+    drawMargins(g);
+    writeLayout([row.date]);
+  }
+  ensureTrailing(nb.groups.get(currentYm()));
 }
 
-// Brings the stored expenses in line with what is written on the section's paper.
-async function save(section, announce = false) {
-  const a = section.area;
-  // "#food" lines go over to that tag first.
-  const lines = a.value.split("\n");
-  let moved = false;
-  const kept = [];
-  for (const line of lines) {
-    const mark = takeTagMark(line);
-    if (!mark.key) { kept.push(line); continue; }
-    moved = true;
-    if (mark.key === section.key || !mark.text) { kept.push(mark.text); continue; }
-    const target = ensureSection(section.page, mark.key);
-    appendLine(target, mark.text);
-    flush(target, true);
-  }
-  if (moved) {
-    const caret = Math.min(a.selectionStart, kept.join("\n").length);
-    a.value = kept.join("\n");
-    if (document.activeElement === a) a.setSelectionRange(caret, caret);
-    fit(section);
-    updateTotals();
-  }
+// The tags to save for the line: its tag first, keeping any others the expense already had.
+function tagsFor(row) {
+  const rec = row.rec;
+  if (!rec) return [row.tag];
+  if (row.tag === row.recTag) return rec.tags;
+  return [row.tag, ...rec.tags.filter((t) => t !== row.recTag && t !== row.tag && t !== MISC_TAG)];
+}
 
-  const wanted = [];
-  const notes = [];
-  for (const line of kept) {
-    const parsed = readLine(line);
-    if (parsed) wanted.push(parsed);
-    else if (line.trim()) notes.push(line.trim());
+// Brings the stored expense in line with what is written on the row.
+async function save(row, announce = false) {
+  const a = row.area;
+  const mark = takeTagMark(a.value);
+  // A "#tag" is taken off the line (and a new one added to the list) once you are done with the line.
+  if (mark.key && announce) {
+    row.tag = mark.key;
+    const focused = document.activeElement === a;
+    a.value = mark.text;
+    if (focused) a.setSelectionRange(a.value.length, a.value.length);
+    fit(row);
+    paintDot(row);
+    drawShow(row);
   }
-  saveDraft(section, notes);
-
-  // Pair each line with an expense: same words and amount first, then the rest in order (edits).
-  const old = [...section.records];
-  const pairs = wanted.map((w) => {
-    const i = old.findIndex((r) => r.name === w.name && r.amount_paise === w.paise);
-    return i < 0 ? null : old.splice(i, 1)[0];
-  });
-  for (let i = 0; i < wanted.length; i++) if (!pairs[i] && old.length) pairs[i] = old.shift();
-
-  const records = [];
-  for (let i = 0; i < wanted.length; i++) {
-    const w = wanted[i], rec = pairs[i];
-    const body = { name: w.name, amount: amountText(w.paise), date: section.page.date, note: rec ? rec.note : "", tags: rec ? rec.tags : section.tag ? [section.tag] : [] };
+  const parsed = readLine(mark.key ? mark.text : a.value);
+  const rec = row.rec;
+  const oldDate = rec ? rec.date : null;
+  if (parsed) {
+    const tags = tagsFor(row);
+    const body = { name: parsed.name, amount: amountText(parsed.paise), date: row.date, note: rec ? rec.note : "", tags };
     try {
-      if (!rec) { records.push(await api("POST", "/api/expenses", body)); section.unsaid = true; }
-      else if (rec.name !== w.name || rec.amount_paise !== w.paise) { records.push(await api("PUT", `/api/expenses/${rec.id}`, body)); section.unsaid = true; }
-      else records.push(rec);
+      if (!rec) {
+        row.rec = await api("POST", "/api/expenses", body);
+        row.unsaid = true;
+      } else if (rec.name !== parsed.name || rec.amount_paise !== parsed.paise || rec.date !== row.date || !sameList(rec.tags, tags)) {
+        row.rec = await api("PUT", `/api/expenses/${rec.id}`, body);
+        row.unsaid = true;
+      }
+      row.recTag = tags[0];
     } catch (err) {
-      if (rec) records.push(rec);
       if (err.message !== "Signed out") toast(err.message);
     }
+  } else if (rec) {
+    row.rec = null;
+    row.recTag = null;
+    try { await strikeOut(row, rec); } catch (err) { row.rec = rec; toast(err.message); }
   }
-  const gone = [];
-  for (const rec of old) {
-    try { await api("DELETE", `/api/expenses/${rec.id}`); gone.push(rec); } catch (err) { records.push(rec); toast(err.message); }
+  writeLayout([row.date, oldDate]);
+  updateTotals();
+  if (announce && row.unsaid) {
+    savedToast(row.rec ? row.rec.tags : [row.tag]);
+    row.unsaid = false;
   }
-  section.records = records;
-
-  if (gone.length) {
-    toast(gone.length === 1 ? `Struck out ${gone[0].name}` : `Struck out ${gone.length} lines`, "Undo", async () => {
-      for (const rec of gone) appendLine(section, lineOf(rec));
-      updateTotals();
-      flush(section);
-      await section.chain;
-    });
-  } else if (announce && section.unsaid) {
-    savedToast(section.tag ? [section.tag] : []);
-  }
-  if (announce) section.unsaid = false;
 }

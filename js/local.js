@@ -79,9 +79,11 @@ function cleanNote(v) {
   return note;
 }
 
+// An expense with no tag is Miscellaneous.
+const orMisc = (tags) => (tags.length ? tags : ["misc"]);
 function cleanExpense(b) {
   if (!validDate(b.date)) throw new Error("Enter a valid date");
-  return { name: cleanName(b.name), paise: parseMoney(b.amount), date: b.date, note: cleanNote(b.note), tags: normalizeTags(b.tags) };
+  return { name: cleanName(b.name), paise: parseMoney(b.amount), date: b.date, note: cleanNote(b.note), tags: orMisc(normalizeTags(b.tags)) };
 }
 
 function cleanRecurring(b) {
@@ -133,7 +135,7 @@ async function generateRecurring(now) {
       if (due > todayStr) continue;
       if (await wrap(t.objectStore("runs").get([r.id, ym]))) continue;
       t.objectStore("runs").put({ rid: r.id, ym });
-      t.objectStore("expenses").add({ name: r.name, paise: r.paise, date: due, note: r.note, tags: r.tags, rid: r.id });
+      t.objectStore("expenses").add({ name: r.name, paise: r.paise, date: due, note: r.note, tags: orMisc(r.tags), rid: r.id });
       created += 1;
     }
   }
@@ -311,7 +313,8 @@ async function localApi(method, path, body) {
         const store = t.objectStore(name);
         for (const row of await wrap(store.getAll())) {
           if (!row.tags.includes(from)) continue;
-          const tags = row.tags.map((x) => (x === from ? to : x)).filter((x, i, a) => x && a.indexOf(x) === i);
+          let tags = row.tags.map((x) => (x === from ? to : x)).filter((x, i, a) => x && a.indexOf(x) === i);
+          if (name === "expenses") tags = orMisc(tags);
           await wrap(store.put({ ...row, tags }));
           changed += 1;
         }
@@ -328,15 +331,29 @@ const csvSafe = (s) => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s);          // neutr
 const csvUnsafe = (s) => (/^'[=+\-@\t\r]/.test(s) ? s.slice(1) : s);
 const csvCell = (s) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
-async function exportCsv() {
+const CSV_HEAD = "date,name,amount_inr,tags,note";
+const toCsv = (rows) => [CSV_HEAD, ...rows.map((e) =>
+  [e.date, csvSafe(e.name), (e.paise / 100).toFixed(2), csvSafe(e.tags.join("; ")), csvSafe(e.note)].map(csvCell).join(","))]
+  .join("\r\n") + "\r\n";
+
+async function sortedExpenses() {
   const t = await transaction(["expenses"]);
   const all = await wrap(t.objectStore("expenses").getAll());
-  all.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
-  const lines = [["date", "name", "amount_inr", "tags", "note"].join(",")];
-  for (const e of all) {
-    lines.push([e.date, csvSafe(e.name), (e.paise / 100).toFixed(2), csvSafe(e.tags.join("; ")), csvSafe(e.note)].map(csvCell).join(","));
+  return all.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
+}
+
+async function exportCsv() { return toCsv(await sortedExpenses()); }
+
+// One CSV per month, { "YYYY-MM": text }, for the Drive backup. Each file has the same columns as
+// exportCsv(), so Restore from CSV takes it back.
+async function monthlyCsv() {
+  const by = new Map();
+  for (const e of await sortedExpenses()) {
+    const ym = e.date.slice(0, 7);
+    if (!by.has(ym)) by.set(ym, []);
+    by.get(ym).push(e);
   }
-  return lines.join("\r\n") + "\r\n";
+  return Object.fromEntries([...by].map(([ym, rows]) => [ym, toCsv(rows)]));
 }
 
 function parseCsv(text) {
@@ -365,7 +382,7 @@ function parseCsv(text) {
 // same backup twice does not duplicate anything.
 async function importCsv(text) {
   const rows = parseCsv(text.replace(/^﻿/, ""));
-  if (!rows.length || rows[0].map((c) => c.trim().toLowerCase()).join(",") !== "date,name,amount_inr,tags,note") {
+  if (!rows.length || rows[0].map((c) => c.trim().toLowerCase()).join(",") !== CSV_HEAD) {
     throw new Error("This is not an expense backup file");
   }
   const t = await transaction(["expenses"], "readwrite");
@@ -400,4 +417,17 @@ async function localReady() {
   try { await navigator.storage?.persist?.(); } catch { /* not supported */ }
   await generateRecurring();
   await syncRecurringTagsOnce();
+  await miscTagOnce();
+}
+
+// Once: expenses saved before Miscellaneous was a real tag get it.
+async function miscTagOnce() {
+  try { if (localStorage.getItem("miscTagMigrated")) return; } catch { return; }
+  const t = await transaction(["expenses"], "readwrite");
+  const store = t.objectStore("expenses");
+  for (const row of await wrap(store.getAll())) {
+    if (!row.tags || !row.tags.length) await wrap(store.put({ ...row, tags: ["misc"] }));
+  }
+  await t.done;
+  try { localStorage.setItem("miscTagMigrated", "1"); } catch { /* storage blocked */ }
 }

@@ -1,9 +1,9 @@
 // Keeps the app available offline. Your expenses are not here; they live in the phone's IndexedDB.
-const CACHE = "expenses-shell-v65";
+const CACHE = "expenses-shell-v81";
 const SHELL = ["./", "./index.html", "./manifests/main.webmanifest", "./manifests/notebook.webmanifest", "./manifests/material.webmanifest",
   "./manifests/winui.webmanifest", "./manifests/ios.webmanifest",
   "./css/app.css", "./css/views/material.css", "./css/views/winui.css", "./css/views/ios.css",
-  "./js/local.js", "./js/app.js", "./js/tags.js",
+  "./js/config.js", "./js/local.js", "./js/app.js", "./js/tags.js", "./js/drive.js",
   "./js/views/notebook.js", "./js/views/material.js", "./js/views/winui.js", "./js/views/ios.js",
   "./icons/icon-rounded.svg", "./icons/icon-192.png", "./icons/icon-512.png",
   "./icons/icon-maskable-192.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png"];
