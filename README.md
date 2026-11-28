@@ -116,3 +116,5 @@ Older months load as you scroll down.
 
 ## Updating
 Push a change to `main`; the action redeploys. The app picks the new version up the next time it opens online.
+
+Made with <> by shenlong21
