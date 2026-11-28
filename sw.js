@@ -1,6 +1,6 @@
 // Keeps the app available offline. Your expenses are not here; they live in the phone's IndexedDB.
-const CACHE = "expenses-shell-v81";
-const SHELL = ["./", "./index.html", "./manifests/main.webmanifest", "./manifests/notebook.webmanifest", "./manifests/material.webmanifest",
+const CACHE = "expenses-shell-v82";
+const SHELL = ["./", "./index.html", "./privacy.html", "./manifests/main.webmanifest", "./manifests/notebook.webmanifest", "./manifests/material.webmanifest",
   "./manifests/winui.webmanifest", "./manifests/ios.webmanifest",
   "./css/app.css", "./css/views/material.css", "./css/views/winui.css", "./css/views/ios.css",
   "./js/config.js", "./js/local.js", "./js/app.js", "./js/tags.js", "./js/drive.js",
