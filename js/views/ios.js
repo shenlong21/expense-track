@@ -89,6 +89,7 @@ function iosSheet(it) {
   const picker = tagPicker((it.tags || []).find(isKnownTag) || null, (v) => { tags = others.concat(v); });
   picker.node.hidden = false;
 
+  const when = editDate(it.date, input);
   const cancel = el("button", { type: "button", class: "i-nav", text: "Cancel" });
   const done = el("button", { type: "button", class: "i-nav bold", text: "Done" });
   const del = el("button", { type: "button", class: "i-delete", text: "Delete Expense" });
@@ -96,7 +97,8 @@ function iosSheet(it) {
     el("div", { class: "i-grab" }),
     el("div", { class: "i-navbar" }, cancel, el("span", { class: "i-navtitle", text: "Edit Expense" }), done),
     el("div", { class: "i-sheetbody" },
-      el("div", { class: "i-group" }, el("div", { class: "i-cell" }, input)),
+      el("div", { class: "i-group" }, el("div", { class: "i-cell" }, input),
+        el("div", { class: "i-cell i-datecell" }, el("span", { text: "Date" }), when.node)),
       el("div", { class: "i-sechead" }, el("span", { text: "Tag" })),
       picker.node,
       del));
@@ -107,10 +109,11 @@ function iosSheet(it) {
   const save = async () => {
     const parsed = parseEntry(input.value);
     if (!parsed) { toast("Add an amount, like: chai 25"); return; }
-    if (parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join()) {
+    if (when.value !== it.date || parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join()) {
       try {
-        await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: it.date, note: it.note || "", tags });
+        await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: when.value, note: it.note || "", tags });
       } catch (err) { toast(err.message); return; }
+      if (when.value !== it.date) showMonthOf(ios, when.value);   // follow it to its new month
     }
     closeIosSheet();
     await drawIos();
@@ -118,7 +121,7 @@ function iosSheet(it) {
   done.addEventListener("click", save);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); save(); }
-    else if (e.key === "Escape") closeIosSheet();
+    else if (e.key === "Escape" && !calendarOpen()) closeIosSheet();
   });
 
   del.addEventListener("click", async () => {

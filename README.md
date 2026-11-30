@@ -59,7 +59,8 @@ asked to pick the subdomain first. Keep this address for the next two steps.
    **Publish app** (In production), otherwise sign-in ends every 7 days. If sign-in shows an
    "unverified app" notice: *Advanced → Go to …*.
    Under **Branding**, set the privacy policy link to your app's address followed by `privacy.html`
-   (the page in this repository; change its contact link to your own repository).
+   (the page in this repository; change its contact link to your own repository). Set the terms of service
+   link the same way, to `terms.html`.
 4. **Clients → Create client → Web application.** Authorised redirect URI:
    `https://expenses-drive.<your-subdomain>.workers.dev/auth/callback`. Keep the client ID and secret.
 
@@ -105,8 +106,9 @@ of the CSV backup.
 asked after saving a tag budget; otherwise the message shows inside the app). With no server, this is only
 checked while the app is running. On iPhone, notifications need the app added to the Home Screen (iOS 16.4+).
 
-## Two views
-Menu → **Notebook view / List view** switches the home screen. Both edit the same data.
+## Views
+Menu → **Notebook / Material / WinUI / iOS view** switches the home screen (Material is the default).
+All edit the same data.
 Type `chai 25` (or `25 chai`, `auto rs 1,250.50`) to add an expense. The notebook reads like a notes app:
 each month is a heading with its total, each day a subheading with its total at the bottom, and under it a
 section per tag. Write freely on any line, like `Petrol - 3000`; every line with an amount is an expense of

@@ -57,6 +57,7 @@ body.ios .icon { color: var(--accent); }
 .i-cell { padding: 0 16px; }
 .i-field { width: 100%; height: 46px; border: 0; background: transparent; font-size: 1.06rem; color: var(--text); }
 .i-field:focus { outline: 0; }
+.i-datecell { display: flex; align-items: center; justify-content: space-between; min-height: 46px; border-top: .5px solid var(--line); font-size: 1.06rem; }
 .i-sheetbody .tagrow { padding: 4px 2px 8px; flex-wrap: wrap; overflow: visible; }
 .i-delete { display: block; width: 100%; height: 48px; margin-top: 22px; border-radius: 10px; background: var(--card); color: var(--danger); font-size: 1.06rem; }
 .i-delete:active { background: var(--i-fill); }

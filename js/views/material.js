@@ -68,6 +68,7 @@ function materialItem(it) {
     let tags = it.tags || [];
     const picker = tagPicker((it.tags || []).find(isKnownTag) || null, (v) => { tags = others.concat(v); });
     picker.node.hidden = false;
+    const when = editDate(it.date, input);
     let done = false;
     const finish = async (save) => {
       if (done) return;
@@ -75,19 +76,21 @@ function materialItem(it) {
       const text = input.value.trim();
       const parsed = save && text ? parseEntry(text) : null;
       if (save && text && !parsed) toast("Add an amount, like: chai 25");
-      if (parsed && (parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join())) {
+      if (parsed && (when.value !== it.date || parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join())) {
         try {
-          await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: it.date, note: it.note || "", tags });
+          await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: when.value, note: it.note || "", tags });
+          if (when.value !== it.date) showMonthOf(mat, when.value);   // follow it to its new month
         } catch (err) { toast(err.message); }
       }
       await drawMaterial();
     };
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") finish(false);
+      else if (e.key === "Escape" && !calendarOpen()) finish(false);
     });
-    input.addEventListener("blur", () => { if (!picker.editing) finish(true); });
-    row.replaceChildren(avatar(), input, picker.node);
+    // Going to the date button or its calendar is still editing.
+    input.addEventListener("blur", (e) => { if (!picker.editing && !calendarOpen() && e.relatedTarget !== when.node) finish(true); });
+    row.replaceChildren(avatar(), input, when.node, picker.node);
     input.focus();
     input.select();
   };

@@ -25,7 +25,6 @@
       <h1 id="title">Expenses</h1>
       <button id="menu-btn" class="icon" aria-label="Menu">&#8942;</button>
       <div id="menu" class="menu" hidden>
-        <button class="switch-view" data-home="main" type="button">List view</button>
         <button class="switch-view" data-home="notebook" type="button">Notebook view</button>
         <button class="switch-view" data-home="material" type="button">Material view</button>
         <button class="switch-view" data-home="winui" type="button">WinUI view</button>
@@ -43,14 +42,12 @@
         <button id="import" type="button">Restore from CSV</button>
         <button id="drive-btn" type="button">Connect Google Drive</button>
         <button id="drive-off" type="button" hidden>Disconnect Google Drive</button>
-        <a href="privacy.html">Privacy policy</a>
-        <div id="backup-note" class="menu-note"></div>
+        <div class="menu-foot">
+          <div id="backup-note" class="menu-note"></div>
+          <div class="menu-legal"><a href="privacy.html">Privacy policy</a><span aria-hidden="true">&middot;</span><a href="terms.html">Terms of service</a></div>
+        </div>
       </div>
     </header>
-
-    <section id="view-main" class="view">
-      <div id="months"></div>
-    </section>
 
     <section id="view-notebook" class="view" hidden>
       <div id="nb-page"></div>
@@ -72,8 +69,6 @@
       <div id="recurring-entry"></div>
       <div id="recurring-list"></div>
     </section>
-
-    <div id="entry"></div>
   </div>
 
   <input id="import-file" type="file" accept=".csv,text/csv" hidden>

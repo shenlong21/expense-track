@@ -1,6 +1,6 @@
 // Keeps the app available offline. Your expenses are not here; they live in the phone's IndexedDB.
-const CACHE = "expenses-shell-v82";
-const SHELL = ["./", "./index.html", "./privacy.html", "./manifests/main.webmanifest", "./manifests/notebook.webmanifest", "./manifests/material.webmanifest",
+const CACHE = "expenses-shell-v85";
+const SHELL = ["./", "./index.html", "./privacy.html", "./terms.html", "./manifests/main.webmanifest", "./manifests/notebook.webmanifest", "./manifests/material.webmanifest",
   "./manifests/winui.webmanifest", "./manifests/ios.webmanifest",
   "./css/app.css", "./css/views/material.css", "./css/views/winui.css", "./css/views/ios.css",
   "./js/config.js", "./js/local.js", "./js/app.js", "./js/tags.js", "./js/drive.js",
@@ -22,10 +22,10 @@ self.addEventListener("activate", (e) => {
 // The installed app's navigation bar colour comes from its manifest, and Chrome only updates an installed app
 // from the same manifest URL. So manifests/main.webmanifest is the one URL, answered with the manifest of the
 // view chosen in the app (saved by app.js in the "prefs" cache).
-const VIEWS = ["main", "notebook", "material", "winui", "ios"];
+const VIEWS = ["notebook", "material", "winui", "ios"];
 async function chosenManifest(request) {
-  const saved = await caches.open("prefs").then((c) => c.match("home")).then((r) => (r ? r.text() : "main"));
-  const file = new URL(`manifests/${VIEWS.includes(saved) ? saved : "main"}.webmanifest`, self.registration.scope).href;
+  const saved = await caches.open("prefs").then((c) => c.match("home")).then((r) => (r ? r.text() : "material"));
+  const file = new URL(`manifests/${VIEWS.includes(saved) ? saved : "material"}.webmanifest`, self.registration.scope).href;
   const res = await fetch(file, { cache: "no-cache" }).catch(() => caches.match(file));
   if (!res || !res.ok) return fetch(request);
   return new Response(await res.text(), { headers: { "Content-Type": "application/manifest+json" } });

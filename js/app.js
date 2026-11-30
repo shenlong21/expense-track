@@ -588,7 +588,7 @@ function amountInput(paise) {
 
 // Shows "31 Oct"; tapping it opens the calendar below. The picked date is kept in a hidden input,
 // which fires "change" like a date field would.
-function dateLead(value) {
+function dateLead(value, onClose) {
   const label = el("span", { text: shortDate(value) });
   const input = el("input", { type: "hidden" });
   input.value = value;
@@ -598,7 +598,7 @@ function dateLead(value) {
     if (v === input.value) return;
     input.value = v;
     input.dispatchEvent(new Event("change"));
-  }));
+  }, onClose));
   return {
     node: wrap, input,
     get value() { return input.value; },
@@ -610,7 +610,7 @@ function dateLead(value) {
 // A small month calendar that floats by the date it was opened from. It takes the colours of the
 // screen it opens on (--card, --text, --muted, --accent), and each view rounds it its own way (css).
 // Days after today can't be picked: an expense is something already spent.
-function openCalendar(anchor, value, onPick) {
+function openCalendar(anchor, value, onPick, onClose) {
   document.querySelector(".cal-wrap")?.remove();
   const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const today = todayStr();
@@ -652,7 +652,7 @@ function openCalendar(anchor, value, onPick) {
     grid.replaceChildren(...heads, ...blanks, ...days);
   }
   function pick(date) { close(); onPick(date); }
-  function close() { wrap.remove(); document.removeEventListener("keydown", onKey); }
+  function close() { wrap.remove(); document.removeEventListener("keydown", onKey); if (onClose) onClose(); }
   function onKey(e) { if (e.key === "Escape") close(); }
   prev.addEventListener("click", () => { shown = new Date(shown.getFullYear(), shown.getMonth() - 1, 1); draw(); });
   next.addEventListener("click", () => { shown = new Date(shown.getFullYear(), shown.getMonth() + 1, 1); draw(); });
@@ -684,6 +684,14 @@ function barDate() {
   mark();
   return lead;
 }
+// The date button on an edit screen. `field` gets the focus back when the calendar closes.
+function editDate(date, field) {
+  const lead = dateLead(date, () => field.focus());
+  lead.node.classList.add("editdate");
+  lead.input.addEventListener("change", () => { lead.value = lead.input.value; });
+  return lead;
+}
+const calendarOpen = () => !!document.querySelector(".cal-wrap");
 // After adding to a month that may not be listed yet: list it (newest first) and show it.
 function showMonthOf(state, date) {
   state.ym = date.slice(0, 7);
@@ -705,11 +713,12 @@ document.addEventListener("pointerdown", (e) => { const s = e.target.closest?.("
 document.addEventListener("focusout", (e) => { if (e.target.matches?.("select")) delete e.target.dataset.pointer; });
 
 // ---------- views ----------
-const TITLES = { main: "Expenses", notebook: "Expenses", material: "Expenses", winui: "Expenses", ios: "Expenses", charts: "Analytics", tags: "Tags", recurring: "Recurring" };
+const TITLES = { notebook: "Expenses", material: "Expenses", winui: "Expenses", ios: "Expenses", charts: "Analytics", tags: "Tags", recurring: "Recurring" };
 
-// The home screen is the list UI ("main"), the notebook, the Material, WinUI or iOS view; the choice is remembered.
-const HOMES = ["main", "notebook", "material", "winui", "ios"];
-const homeView = () => { const h = localStorage.getItem("home"); return HOMES.includes(h) ? h : "main"; };
+// The home screen is the notebook, the Material, WinUI or iOS view; the choice is remembered.
+// Material is the default, also for anyone who had the old List view picked.
+const HOMES = ["notebook", "material", "winui", "ios"];
+const homeView = () => { const h = localStorage.getItem("home"); return HOMES.includes(h) ? h : "material"; };
 // Android takes an installed app's navigation bar colour from its manifest, and Chrome only updates an
 // installed app from the manifest URL it was installed with. So there is one manifest URL, and sw.js answers
 // it with the chosen view's manifest (colour = that view's footer, or the bottom of the view). This saves the
@@ -774,7 +783,6 @@ async function show(name) {
   for (const v of Object.keys(TITLES)) $(`view-${v}`).hidden = v !== name;
   $("title").textContent = TITLES[name];
   $("back").hidden = HOMES.includes(name);
-  $("entry").hidden = name !== "main";
   document.body.classList.toggle("nb", name === "notebook");
   document.body.classList.toggle("mat", name === "material");
   document.body.classList.toggle("win", name === "winui");
@@ -788,8 +796,7 @@ async function show(name) {
     if (on) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
   }
   try {
-    if (name === "main") { buildEntry(); await renderMain(); }
-    else if (name === "notebook") await renderNotebook();
+    if (name === "notebook") await renderNotebook();
     else if (name === "material") await renderMaterial();
     else if (name === "winui") await renderWinui();
     else if (name === "ios") await renderIos();
@@ -799,11 +806,11 @@ async function show(name) {
   } catch (err) {
     if (err.message === "Signed out") return;
     console.error(err);
-    if (HOMES.includes(name) && name !== "main") {     // this view will not open (for example old cached files): fall back to the list
-      localStorage.setItem("home", "main");
+    if (HOMES.includes(name) && name !== "material") {   // this view will not open (for example old cached files): fall back
+      localStorage.setItem("home", "material");
       saveManifestView();
-      toast("Could not open that view, switched to List view");
-      await show("main");
+      toast("Could not open that view, switched to Material view");
+      await show("material");
     }
   }
 }
@@ -816,12 +823,7 @@ $("go-charts").addEventListener("click", () => show("charts"));
 $("go-tags").addEventListener("click", () => show("tags"));
 $("go-recurring").addEventListener("click", () => show("recurring"));
 
-// ---------- main: blank entry + month accordion ----------
-const openMonths = new Set([currentYm()]);
-const itemsByMonth = new Map();
-let monthList = [];
-let sumNodes = new Map();
-
+// ---------- reading what was typed ----------
 // "chai 25", "25 chai", "auto fare rs 1,250.50" -> { name: "chai", paise: 2500, at, len } (at/len: where the amount is).
 // The amount is the number marked with ₹/rs/inr if there is one, otherwise the last number.
 // Digits glued to letters ("4g", "3x") are not amounts.
@@ -834,176 +836,6 @@ function parseEntry(text) {
     .replace(/\s+/g, " ").replace(/^[\s\-:,@]+|[\s\-:,@]+$/g, "")
     .replace(/^(?:for|on)\s+|\s+(?:for|on)$/i, "").trim();
   return { name: rest || "Expense", paise: parseAmount(pick[2]), at: pick.index, len: pick[0].length };
-}
-
-function buildEntry() {
-  const lead = dateLead(todayStr());
-  const input = textInput("nm one", "", "e.g. chai 25", { maxlength: "120", enterkeyhint: "done", autocapitalize: "sentences" });
-  const picker = tagPicker();
-  let saving = false;
-
-  async function trySave() {
-    if (picker.editing) return;
-    const parsed = parseEntry(input.value);
-    if (saving) return;
-    if (!parsed) { if (input.value.trim()) toast("Add an amount, like: chai 25"); return; }
-    saving = true;
-    try {
-      const rec = await api("POST", "/api/expenses", {
-        name: parsed.name, amount: amountText(parsed.paise), date: lead.value, tags: picker.value,
-      });
-      savedToast(rec.tags);
-    } catch (err) {
-      saving = false;
-      toast(err.message);
-      return;
-    }
-    openMonths.add(lead.value.slice(0, 7));
-    input.value = "";
-    picker.reset();
-    lead.value = todayStr();
-    saving = false;
-    await renderMain();
-    input.focus();
-  }
-
-  input.addEventListener("change", trySave);
-  input.addEventListener("input", () => picker.sync(input.value));
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); trySave(); } });
-  lead.input.addEventListener("change", () => { lead.value = lead.input.value; });
-
-  $("entry").replaceChildren(el("div", { class: "new" }, picker.node, el("div", { class: "line" }, lead.node, input)));
-}
-
-async function renderMain() {
-  monthList = await api("GET", "/api/months");
-  const cur = currentYm();
-  if (!monthList.some((m) => m.month === cur)) monthList.unshift({ month: cur, total_paise: 0, count: 0 });
-  const wanted = monthList.map((m) => m.month).filter((ym) => openMonths.has(ym));
-  await Promise.all(wanted.map(async (ym) => {
-    itemsByMonth.set(ym, await api("GET", `/api/expenses?month=${ym}`));
-  }));
-  drawMonths();
-}
-
-// After an in-place edit: refresh the totals without rebuilding rows (keeps focus).
-async function refreshTotals() {
-  const fresh = await api("GET", "/api/months");
-  for (const m of fresh) {
-    const node = sumNodes.get(m.month);
-    if (!node) return renderMain();
-    node.textContent = inr(m.total_paise);
-  }
-  await refreshBudgets();
-}
-
-async function refreshBudgets() {
-  for (const node of $("months").querySelectorAll(".budget")) {
-    node.update(spentByTag(await api("GET", `/api/expenses?month=${node.dataset.ym}`)));
-  }
-}
-
-function drawMonths() {
-  const box = $("months");
-  box.replaceChildren();
-  sumNodes = new Map();
-  for (const m of monthList) {
-    const open = openMonths.has(m.month);
-    const sum = el("span", { class: "sum", text: inr(m.total_paise) });
-    sumNodes.set(m.month, sum);
-    const head = el("button", { class: "month-head", type: "button", "aria-expanded": String(open) },
-      el("span", { class: "name", text: monthName(m.month, { month: "long", year: "numeric" }) }),
-      sum, el("span", { class: "chev", text: "›" }));
-    head.addEventListener("click", async () => {
-      if (open) openMonths.delete(m.month);
-      else openMonths.add(m.month);
-      try { await renderMain(); } catch { /* signed out */ }
-    });
-    const section = el("section", { class: "month" + (open ? " open" : "") }, head);
-    if (open) {
-      const items = itemsByMonth.get(m.month) || [];
-      section.append(el("div", { class: "month-body" }, budgetLine(m.month, spentByTag(items)),
-        ...(items.length ? items.map(expenseLine) : [el("div", { class: "empty", text: "Nothing yet." })])));
-    }
-    box.append(section);
-  }
-}
-
-// The dot shows an item's tag; tapping it opens the badges to change it. save(tags) stores the change.
-function tagDot(it, save) {
-  const dot = el("button", { class: "tagdot", type: "button", "aria-label": "Change tag" });
-  const paint = () => {
-    const t = it.tags.find(isKnownTag);
-    if (t) dot.style.setProperty("--tc", tagColor(t)); else dot.style.removeProperty("--tc");
-    dot.classList.toggle("none", !t);
-    dot.title = t || "No tag";
-  };
-  paint();
-  const picker = tagPicker(it.tags.find(isKnownTag) || null, (value) => save(it.tags.filter((t) => !isKnownTag(t)).concat(value)));
-  picker.node.hidden = true;
-  dot.addEventListener("click", () => { picker.node.hidden = !picker.node.hidden; });
-  return { dot, picker, paint };
-}
-
-function expenseLine(it) {
-  const lead = dateLead(it.date);
-  const name = nameInput(it.name);
-  const amount = amountInput(it.amount_paise);
-  const del = el("button", { class: "del", type: "button", "aria-label": "Delete", text: "×" });
-  const { dot, picker, paint: paintDot } = tagDot(it, (tags) => setTags(tags));
-  const row = el("div", { class: "line" }, lead.node, el("div", { class: "namecell" }, dot, name), amount, del);
-  const wrap = el("div", { class: "exp" }, row, picker.node);
-
-  async function setTags(tags) {
-    try {
-      const saved = await api("PUT", `/api/expenses/${it.id}`, {
-        name: it.name, amount: amountText(it.amount_paise), date: it.date, note: it.note, tags,
-      });
-      Object.assign(it, saved);
-      paintDot();
-      await refreshBudgets();
-    } catch (err) { toast(err.message); }
-  }
-
-  function revert() {
-    name.value = it.name; setAmount(amount, it.amount_paise); lead.value = it.date;
-  }
-
-  async function save() {
-    const paise = parseAmount(amount.value);
-    const n = name.value.trim();
-    if (!n || paise === null) { row.classList.add("bad"); toast("Needs a name and an amount"); revert(); setTimeout(() => row.classList.remove("bad"), 1500); return; }
-    if (n === it.name && paise === it.amount_paise && lead.value === it.date) { setAmount(amount, paise); return; }
-    try {
-      const saved = await api("PUT", `/api/expenses/${it.id}`, {
-        name: n, amount: amountText(paise), date: lead.value, note: it.note, tags: it.tags,
-      });
-      const moved = saved.date !== it.date;
-      Object.assign(it, saved);
-      setAmount(amount, it.amount_paise);
-      if (moved) { await renderMain(); } else { await refreshTotals(); }
-    } catch (err) {
-      toast(err.message);
-      revert();
-    }
-  }
-  name.addEventListener("change", save);
-  amount.addEventListener("change", save);
-  lead.input.addEventListener("change", () => { lead.value = lead.input.value; save(); });
-
-  del.addEventListener("click", async () => {
-    try {
-      await api("DELETE", `/api/expenses/${it.id}`);
-    } catch (err) { toast(err.message); return; }
-    await renderMain();
-    toast(`Deleted ${it.name}`, "Undo", async () => {
-      await api("POST", "/api/expenses", {
-        name: it.name, amount: amountText(it.amount_paise), date: it.date, note: it.note, tags: it.tags,
-      });
-      await renderMain();
-    });
-  });
-  return wrap;
 }
 
 // ---------- charts ----------

@@ -94,6 +94,7 @@ function winRow(it) {
     let tags = it.tags || [];
     const picker = tagPicker((it.tags || []).find(isKnownTag) || null, (v) => { tags = others.concat(v); });
     picker.node.hidden = false;
+    const when = editDate(it.date, input);
     let done = false;
     const finish = async (save) => {
       if (done) return;
@@ -101,19 +102,21 @@ function winRow(it) {
       const text = input.value.trim();
       const parsed = save && text ? parseEntry(text) : null;
       if (save && text && !parsed) toast("Add an amount, like: chai 25");
-      if (parsed && (parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join())) {
+      if (parsed && (when.value !== it.date || parsed.name !== it.name || parsed.paise !== it.amount_paise || tags.join() !== (it.tags || []).join())) {
         try {
-          await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: it.date, note: it.note || "", tags });
+          await api("PUT", `/api/expenses/${it.id}`, { name: parsed.name, amount: amountText(parsed.paise), date: when.value, note: it.note || "", tags });
+          if (when.value !== it.date) showMonthOf(win, when.value);   // follow it to its new month
         } catch (err) { toast(err.message); }
       }
       await drawWinui();
     };
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); finish(true); }
-      else if (e.key === "Escape") finish(false);
+      else if (e.key === "Escape" && !calendarOpen()) finish(false);
     });
-    input.addEventListener("blur", () => { if (!picker.editing) finish(true); });
-    wrap.replaceChildren(el("div", { class: "w-editrow" }, el("span", { class: "w-date", text: shortDate(it.date) }), input), picker.node);
+    // Going to the date button or its calendar is still editing.
+    input.addEventListener("blur", (e) => { if (!picker.editing && !calendarOpen() && e.relatedTarget !== when.node) finish(true); });
+    wrap.replaceChildren(el("div", { class: "w-editrow" }, when.node, input), picker.node);
     input.focus();
     input.select();
   };
