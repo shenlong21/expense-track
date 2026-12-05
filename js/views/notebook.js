@@ -1,15 +1,18 @@
 "use strict";
 
 // Notebook view: one ruled page per month, newest month first, each month written from day 1 down.
-// Every line is its own row: the day in the left margin (on the first line of each day, like a
-// timeline), a dot in the line's tag colour, then the words. A line with an amount ("chai 25") is an
-// expense and saves itself; a line without one is a note kept on this phone.
+// Every line is its own row: the day in the left margin (on the first line of each day; today in
+// colour), a dot in the line's tag colour, then the words. A line with an amount ("chai 25") is an
+// expense and saves itself; a line without one is a note kept on this phone, with no tag and no dot.
 //  - Enter starts a new line on the same day; Backspace at the start of a line joins it to the one above.
 //  - Tap the margin by a line to move it to another day. On the empty last line this is how you write
 //    for a day you missed. Writing a date ("4 Nov") on a line + Enter does the same.
 //  - Tags are written with "#": "chai 25 #food" (any case). While you type "#fo" the rest of the name
 //    shows faintly; tap the line (or Enter / Tab) to take it, or keep typing. A "#word" that is not a
 //    tag stays in the line as written. Lines without a tag are Miscellaneous. Tap the dot to see a line's tag.
+//  - A new expense line without a "#tag" gets a guessed tag (guess.js): a solid dot when the guess is
+//    confident, a ringed dot when it is unsure (grey when nothing fits). Double-tap a ringed dot to keep
+//    the guess; writing a "#tag" also settles it. A tag you set is never guessed over.
 
 const nb = {
   months: [], loaded: 0, groups: new Map(), loadingP: null, observer: null, dirty: new Set(),
@@ -85,11 +88,15 @@ function tagSuggestion(a) {
 }
 
 // A line of the page -> { name, paise } if it is an expense, or null if it is just a note.
+// An expense needs words as well as an amount: a bare "10" (say, what is left after deleting a line's
+// words) is a note, so the expense it was goes away instead of staying on as "Expense".
 function readLine(line) {
   const t = line.trim();
   if (!t || parseDateLine(t)) return null;
   const parsed = parseEntry(t);
-  return parsed && parsed.name.length <= 100 ? parsed : null;
+  if (!parsed || parsed.name.length > 100) return null;
+  const words = t.slice(0, parsed.at) + t.slice(parsed.at + parsed.len);
+  return /[\p{L}]/u.test(words) ? parsed : null;
 }
 // Where to tuck the amount away on a written line: the amount and the "-" before it, or null.
 function amountSpot(line) {
@@ -114,7 +121,7 @@ function writeLayout(dates) {
     const list = g ? rowsOf(g).filter((r) => r.date === date).map((r) => {
       if (r.rec) return { id: r.rec.id };
       const text = r.area.value.trim();
-      return text ? { text, tag: r.tag } : null;
+      return text ? { text } : null;
     }).filter(Boolean) : [];
     if (list.some((e) => e.text !== undefined) || (list.length > 1)) all[date] = list; else delete all[date];
   }
@@ -184,7 +191,8 @@ function fillMonth(ym, items) {
     // Notes brought over from the old notebook sat under the expenses; new expenses go at the end.
     const all = plan.some((e) => e && e.id != null) ? [...lines, ...rest] : [...rest, ...lines];
     for (const l of all) {
-      const row = l.rec ? makeRow({ date, rec: l.rec, text: lineOf(l.rec), tag: tagOfRec(l.rec) }) : makeRow({ date, text: l.text, tag: l.tag });
+      const row = l.rec ? makeRow({ date, rec: l.rec, text: lineOf(l.rec), tag: tagOfRec(l.rec), ...guessState(l.rec) })
+        : makeRow({ date, text: l.text, tag: MISC_TAG });
       placeRow(g, row);
     }
   }
@@ -290,6 +298,9 @@ function makeRow(o) {
   const row = {
     date: o.date, rec: o.rec || null, tag: o.tag || MISC_TAG, recTag: o.rec ? o.tag : null,
     node, area, margin, dot, show, chain: Promise.resolve(), timer: 0, unsaid: false,
+    // chosen: the tag was set by you (never guessed over). auto: the guess level while it is a guess.
+    // guessedFor: the name the guess was made for, so it is only guessed again when the name changes.
+    chosen: !!o.chosen, auto: o.auto || null, guessedFor: o.guessedFor || null, lastTap: 0,
   };
   node.row = row;
   paintDot(row);
@@ -308,7 +319,7 @@ function placeRow(g, row, after) {
   if (next) next.node.before(row.node); else g.sheet.append(row.node);
 }
 
-// The margin: the day on the first line of each day, a mark on the margin rule, like a timeline.
+// The margin: the day on the first line of each day (today in its own colour).
 function drawMargins(g) {
   if (!g) return;
   let prev = null;
@@ -372,16 +383,57 @@ function takeSuggestion(row) {
 }
 
 // ---------- the tag dot ----------
+// A saved expense's guess state: a stored guess level means the tag is still the guesser's.
+const guessState = (rec) => (rec.auto ? { chosen: false, auto: rec.auto, guessedFor: rec.name } : { chosen: true });
+
+// A line you have not tagged yourself takes the guesser's tag once it is an expense, and again only
+// when its name changes.
+function guessRow(row) {
+  if (row.chosen) return;
+  const v = row.area.value;
+  if (takeTagMark(v).key) return;
+  const p = readLine(v);
+  if (!p) {
+    if (!row.rec) { row.tag = MISC_TAG; row.auto = null; row.guessedFor = null; }
+    return;
+  }
+  if (p.name === row.guessedFor) return;
+  const g = guessTag(p.name);
+  row.tag = g.tag || MISC_TAG;
+  row.auto = g.level;
+  row.guessedFor = p.name;
+}
+
 // The dot follows a "#tag" written on the line straight away; the line is saved with it when you leave it.
 function pendingTag(row) {
   const mark = takeTagMark(row.area.value);
   return mark.key || row.tag;
 }
+const isHollow = (row) => !row.chosen && isHollowGuess(row.auto) && !takeTagMark(row.area.value).key;
+// Only expense lines have a dot: a note (or an empty line) has no tag to show.
+const isExpenseLine = (row) => !!readLine(takeTagMark(row.area.value).text);
 function paintDot(row, tag = row.tag) {
+  row.node.classList.toggle("note", !isExpenseLine(row));
+  const hollow = isHollow(row);
   row.dot.style.setProperty("--tc", tagColor(tag));
-  row.dot.setAttribute("aria-label", `Tag: ${tagLabel(tag)}`);
+  row.dot.classList.toggle("guess", hollow);
+  row.dot.setAttribute("aria-label", hollow ? `Guessed tag: ${guessName(row, tag)}. Double-tap to keep it` : `Tag: ${tagLabel(tag)}`);
 }
-const paintPending = (row) => paintDot(row, pendingTag(row));
+const guessName = (row, tag) => (row.auto === "low" ? "No tag" : tagLabel(tag));
+function paintPending(row) {
+  guessRow(row);
+  paintDot(row, pendingTag(row));
+}
+
+// Double-tap on a ringed dot keeps the guess: the dot turns solid and the guesser learns from it.
+function keepGuess(row) {
+  if (!isHollow(row)) return;
+  row.chosen = true;
+  row.auto = null;
+  paintPending(row);
+  showBubble(row);
+  flush(row);
+}
 
 function showBubble(row) {
   if (!nb.bubble) {
@@ -390,8 +442,10 @@ function showBubble(row) {
   }
   const b = nb.bubble;
   const tag = pendingTag(row);
+  const hollow = isHollow(row);
   b.style.setProperty("--tc", tagColor(tag));
-  b.replaceChildren(el("i"), tagLabel(tag));
+  b.classList.toggle("guess", hollow);
+  b.replaceChildren(el("i"), hollow ? `${guessName(row, tag)} · guessed` : tagLabel(tag));
   const r = row.dot.getBoundingClientRect();
   b.style.left = `${Math.max(8, r.left - 10)}px`;
   b.style.top = `${r.top - 6}px`;
@@ -445,7 +499,13 @@ function wireRow(row) {
   row.margin.addEventListener("click", () => openCalendar(row.margin, row.date, (d) => moveRow(row, d)));
   // Keep the keyboard up when the dot is tapped while writing.
   row.dot.addEventListener("mousedown", (e) => { if (document.activeElement === a) e.preventDefault(); });
-  row.dot.addEventListener("click", () => showBubble(row));
+  // One tap shows the tag; a second tap soon after, on a ringed dot, keeps the guess.
+  row.dot.addEventListener("click", () => {
+    const now = Date.now();
+    const second = now - row.lastTap < 400;
+    row.lastTap = second ? 0 : now;
+    if (second && isHollow(row)) keepGuess(row); else showBubble(row);
+  });
 }
 
 function neighbour(row, step) {
@@ -479,7 +539,9 @@ function onKey(row, e) {
     a.value = v.slice(0, pos);
     fit(row);
     const g = groupOf(row);
-    const next = makeRow({ date: row.date, text: after.trim() ? after : "", tag: after.trim() ? row.tag : MISC_TAG });
+    const next = after.trim()
+      ? makeRow({ date: row.date, text: after, tag: row.tag, chosen: row.chosen, auto: row.auto })
+      : makeRow({ date: row.date, text: "", tag: MISC_TAG });
     placeRow(g, next, row);
     drawMargins(g);
     ensureTrailing(g);
@@ -593,6 +655,7 @@ async function strikeOut(row, rec) {
       drawMargins(g);
     }
     r.tag = tag;
+    Object.assign(r, { chosen: false, auto: null, guessedFor: null }, guessState(rec));
     paintDot(r);
     fit(r);
     drawShow(r);
@@ -648,6 +711,8 @@ async function save(row, announce = false) {
   // A "#tag" is taken off the line (and a new one added to the list) once you are done with the line.
   if (mark.key && announce) {
     row.tag = mark.key;
+    row.chosen = true;
+    row.auto = null;
     const focused = document.activeElement === a;
     a.value = mark.text;
     if (focused) a.setSelectionRange(a.value.length, a.value.length);
@@ -655,17 +720,20 @@ async function save(row, announce = false) {
     paintDot(row);
     drawShow(row);
   }
+  guessRow(row);
+  paintPending(row);
   const parsed = readLine(mark.key ? mark.text : a.value);
   const rec = row.rec;
   const oldDate = rec ? rec.date : null;
   if (parsed) {
     const tags = tagsFor(row);
-    const body = { name: parsed.name, amount: amountText(parsed.paise), date: row.date, note: rec ? rec.note : "", tags };
+    const auto = row.chosen ? null : row.auto;
+    const body = { name: parsed.name, amount: amountText(parsed.paise), date: row.date, note: rec ? rec.note : "", tags, auto };
     try {
       if (!rec) {
         row.rec = await api("POST", "/api/expenses", body);
         row.unsaid = true;
-      } else if (rec.name !== parsed.name || rec.amount_paise !== parsed.paise || rec.date !== row.date || !sameList(rec.tags, tags)) {
+      } else if (rec.name !== parsed.name || rec.amount_paise !== parsed.paise || rec.date !== row.date || !sameList(rec.tags, tags) || (rec.auto || null) !== auto) {
         row.rec = await api("PUT", `/api/expenses/${rec.id}`, body);
         row.unsaid = true;
       }

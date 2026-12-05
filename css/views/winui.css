@@ -32,10 +32,38 @@ body.win header h1 { font-family: "Segoe UI Variable Display", "Segoe UI", syste
 .w-stack { display: flex; gap: 2px; height: 6px; }
 .w-stack span { border-radius: 3px; min-width: 4px; }
 .w-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: .75rem; color: var(--muted); }
-.w-key { display: inline-flex; align-items: center; gap: 6px; }
+.w-key { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; color: inherit; font: inherit; }
+.w-key:hover { background: var(--w-hover); color: var(--text); }
+/* filters: the two pickers, the tag flyout, the chips for chosen tags (tap to drop) and a header per month */
+.w-pickers { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.w-tagpick { position: relative; }
+.w-tagbtn { max-width: 170px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w-flyout { position: absolute; right: 0; top: calc(100% + 4px); z-index: 8; min-width: 190px; max-height: 320px; overflow-y: auto; padding: 4px;
+  border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--w-stroke), 0 8px 16px rgba(0,0,0,.14); }
+.w-flyout[hidden] { display: none; }
+.w-opt { position: relative; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 4px; font-size: .875rem; cursor: pointer; }
+.w-opt:hover { background: var(--w-hover); }
+/* no visible box: a chosen tag is highlighted instead (the checkbox stays for the keyboard and screen readers) */
+.w-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.w-opt:has(input:checked) { background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
+.w-opt:has(input:checked):hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.w-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.w-opt i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.w-optclear { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 4px; text-align: left; font-size: .8rem; color: var(--accent);
+  box-shadow: 0 -1px 0 var(--line); }
+.w-optclear:hover { background: var(--w-hover); }
+.w-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.w-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 10px; border-radius: 4px; font-size: .8rem;
+  color: var(--text); background: var(--w-control); box-shadow: inset 0 0 0 1px var(--w-control-stroke); }
+.w-chip i { width: 8px; height: 8px; border-radius: 50%; }
+.w-chip b { font-weight: 400; font-size: .7rem; color: var(--muted); margin-left: 2px; }
+.w-chip:hover { background: var(--w-hover); }
+.w-monthrow { position: sticky; top: var(--w-head, 56px); z-index: 2; display: flex; justify-content: space-between; padding: 10px 22px 8px 14px;
+  font-size: .75rem; font-weight: 600; color: var(--text); background: color-mix(in srgb, var(--accent) 8%, var(--card));
+  font-variant-numeric: tabular-nums; box-shadow: 0 -1px 0 var(--line), 0 1px 0 var(--line); }   /* stays at the top while you scroll its month */
 .w-key i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
-.w-table { margin-top: 12px; overflow: hidden; }
+.w-table { margin-top: 12px; overflow: clip; }   /* clip, not hidden: the month headers can still stick */
 .w-row { display: grid; grid-template-columns: 58px 1fr 92px 84px 28px; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px 0 14px; width: 100%; }
 .w-row > * { min-width: 0; }
 .w-headrow { min-height: 36px; font-size: .75rem; font-weight: 600; color: var(--muted); box-shadow: 0 1px 0 var(--line); }

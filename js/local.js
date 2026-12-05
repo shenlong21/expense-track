@@ -94,8 +94,11 @@ function cleanRecurring(b) {
 
 // ---------- shapes ----------
 const expenseOut = (e) => ({
-  id: e.id, name: e.name, amount_paise: e.paise, date: e.date, note: e.note, tags: e.tags, recurring: e.rid != null,
+  id: e.id, name: e.name, amount_paise: e.paise, date: e.date, note: e.note, tags: e.tags, recurring: e.rid != null, auto: e.auto || null,
 });
+// A guessed tag's level ("sure", "maybe", "low"; see guess.js). No value means the tag was chosen.
+const cleanAuto = (v) => (["sure", "maybe", "low"].includes(v) ? v : null);
+const withAuto = (rec, auto) => { const out = { ...rec }; if (auto) out.auto = auto; else delete out.auto; return out; };
 const recurringOut = (r) => ({
   id: r.id, name: r.name, amount_paise: r.paise, day: r.day, note: r.note, active: r.active, tags: r.tags,
 });
@@ -193,7 +196,7 @@ async function localApi(method, path, body) {
 
   if (resource === "expenses") {
     if (method === "GET") {
-      const [start, end] = monthRange(q.get("month"));
+      const [start, end] = q.has("all") ? ["0000-01-01", "9999-12-31"] : monthRange(q.get("month"));   // ?all=1: every month
       const items = await expensesBetween(start, end);
       items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
       return items.map(expenseOut);
@@ -201,16 +204,19 @@ async function localApi(method, path, body) {
     if (method === "POST") {
       const c = cleanExpense(body);
       const t = await transaction(["expenses"], "readwrite");
-      const newId = await wrap(t.objectStore("expenses").add({ name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null }));
+      const rec = withAuto({ name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null }, cleanAuto(body.auto));
+      const newId = await wrap(t.objectStore("expenses").add(rec));
       await t.done;
-      return expenseOut({ id: newId, name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null });
+      return expenseOut({ id: newId, ...rec });
     }
     if (method === "PUT") {
       const c = cleanExpense(body);
       const t = await transaction(["expenses"], "readwrite");
       const old = await wrap(t.objectStore("expenses").get(id));
       if (!old) throw new Error("Not found");
-      const next = { ...old, name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags };
+      // A guess stays a guess while only the name, amount or date change; a new tag without a level was chosen.
+      const auto = Object.hasOwn(body, "auto") ? cleanAuto(body.auto) : sameTags(old.tags, c.tags) ? cleanAuto(old.auto) : null;
+      const next = withAuto({ ...old, name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags }, auto);
       await wrap(t.objectStore("expenses").put(next));
       await t.done;
       return expenseOut(next);
@@ -393,6 +399,7 @@ async function importCsv(text) {
     existing.set(k, (existing.get(k) || 0) + 1);
   }
   let added = 0, skipped = 0;
+  const tags = new Set();   // every tag in the file, also on rows that were skipped
   for (const r of rows.slice(1)) {
     let c;
     try {
@@ -401,13 +408,14 @@ async function importCsv(text) {
         tags: csvUnsafe(r[3] || "").split(";"), note: csvUnsafe(r[4] || ""),
       });
     } catch { skipped += 1; continue; }
+    for (const tag of c.tags) tags.add(tag);
     const k = sig(c.date, c.name, c.paise, c.tags, c.note);
     if (existing.get(k) > 0) { existing.set(k, existing.get(k) - 1); skipped += 1; continue; }
     await wrap(t.objectStore("expenses").add({ name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null }));
     added += 1;
   }
   await t.done;
-  return { added, skipped };
+  return { added, skipped, tags: [...tags] };
 }
 
 // ---------- start-up ----------

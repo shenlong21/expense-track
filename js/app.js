@@ -109,8 +109,14 @@ function tagBadge(tag) {
 }
 
 // A row of tag badges to pick one from. Hidden until there is something typed (sync).
+// In an add form (no initial tag, no onChange) the tag is guessed while you type (guess.js): a solid
+// badge for a confident guess, a ringed one for an unsure guess, none when nothing fits. Tapping
+// the ringed badge confirms it; tapping any badge stops the guessing for this entry.
 function tagPicker(initial = null, onChange) {
   let value = initial;
+  let auto = null;        // the guess level while the tag is a guess
+  let touched = false;    // a badge was tapped
+  const guessing = initial === null && !onChange;
   const node = el("div", { class: "tagrow", hidden: "", role: "group", "aria-label": "Tag" });
   const makeButton = (name) => {
     const b = tagBadge(name);
@@ -119,14 +125,32 @@ function tagPicker(initial = null, onChange) {
     b.tabIndex = 0;
     b.addEventListener("mousedown", (e) => e.preventDefault());   // keep the keyboard and the text field focused
     b.addEventListener("click", () => {
-      value = value === name ? null : name;
+      const confirm = value === name && isHollowGuess(auto);
+      if (!confirm) value = value === name ? null : name;
+      auto = null;
+      touched = true;
       paint();
       if (onChange) onChange(value ? [value] : []);
     });
     return [name, b];
   };
   const buttons = TAGS.map(([name]) => makeButton(name));
-  function paint() { for (const [name, b] of buttons) b.classList.toggle("on", name === value); }
+  function paint() {
+    const hollow = isHollowGuess(auto);
+    for (const [name, b] of buttons) {
+      b.classList.toggle("on", name === value && !hollow);
+      b.classList.toggle("guess", name === value && hollow);
+    }
+  }
+  function guessFrom(text) {
+    if (!guessing || touched) return;
+    const parsed = parseEntry(text);
+    const name = parsed ? parsed.name : text.trim();
+    const g = name ? guessTag(name) : null;
+    value = g ? g.tag : null;
+    auto = g ? g.level : null;
+    paint();
+  }
   let editing = false;
   const plus = el("span", { class: "tagbadge pick add", role: "button", text: "+ New" });
   plus.tabIndex = 0;
@@ -152,6 +176,8 @@ function tagPicker(initial = null, onChange) {
         let pair = buttons.find(([n]) => n === name);
         if (!pair) { pair = makeButton(name); buttons.push(pair); plus.before(pair[1]); }
         value = name;
+        auto = null;
+        touched = true;
         paint();
         if (onChange) onChange([name]);
       }
@@ -168,9 +194,10 @@ function tagPicker(initial = null, onChange) {
   return {
     node,
     get value() { return value ? [value] : []; },
+    get auto() { return touched ? null : auto; },
     get editing() { return editing; },
-    sync(text) { node.hidden = !text.trim(); },
-    reset() { value = initial; paint(); node.hidden = true; },
+    sync(text) { node.hidden = !text.trim(); guessFrom(text); },
+    reset() { value = initial; auto = null; touched = false; paint(); node.hidden = true; },
   };
 }
 
@@ -259,6 +286,35 @@ function moveTagBudgets(from, to) {
   try { localStorage.setItem("tagBudgets", JSON.stringify(all)); } catch { /* storage full */ }
 }
 
+// ---------- carry-over ----------
+// What a month's budget left unspent moves on to the next month, and keeps rolling while it is not spent.
+// It is a reserve: a month spends its own budget first, then what came from the month before. Only
+// a month with a budget passes anything on, and going over passes nothing (it never shrinks the next
+// month). Worked out from the months' totals, so editing an old expense updates it.
+const monthTotals = new Map();     // "YYYY-MM" -> paise spent, from /api/months
+async function loadMonthTotals() {
+  try {
+    const list = await localApi("GET", "/api/months");
+    monthTotals.clear();
+    for (const m of list) monthTotals.set(m.month, m.total_paise);
+  } catch { /* storage blocked */ }
+}
+// After a save: fresh totals, then every budget on screen repaints with its carry.
+async function refreshCarry() {
+  await loadMonthTotals();
+  for (const n of document.querySelectorAll(".budget")) n.update?.();
+}
+function carryInto(ym) {
+  const first = Object.keys(readMap("budgets")).sort()[0];
+  if (!first || first >= ym) return 0;
+  let carry = 0;
+  for (let m = first; m < ym; m = shiftYm(m, 1)) {
+    const limit = budgetFor(m);
+    carry = limit ? Math.max(0, limit + carry - (monthTotals.get(m) || 0)) : 0;
+  }
+  return carry;
+}
+
 // Expenses -> Map(tag -> paise spent). Each counts once, under the tag it is listed with.
 function spentByTag(items) {
   const by = new Map();
@@ -287,7 +343,8 @@ function budgetLine(ym, spent = new Map()) {
     const limit = budgetFor(ym);
     const tags = tagBudgetsFor(ym);
     const total = [...spent.values()].reduce((a, b) => a + b, 0);
-    node.classList.toggle("over", limit > 0 && total > limit);
+    const carry = limit ? carryInto(ym) : 0;
+    node.classList.toggle("over", limit > 0 && total > limit + carry);
     const press = (cls, action, ...kids) => {
       const b = el("button", { type: "button", class: cls }, ...kids);
       b.addEventListener("click", action);
@@ -306,13 +363,23 @@ function budgetLine(ym, spent = new Map()) {
       if (over.length) more.append(el("em", { text: over.length === 1 ? `${tagLabel(over[0])} over` : `${over.length} tags over` }));
       more.append(" ›");
     }
+    // With a carry, this month's budget stops at "₹0 left" and the carry line takes the rest.
+    const ownLeft = carry ? Math.max(0, limit - total) : limit - total;
     const head = press("budget-head", toggle,
       el("span", { class: "budget-text" },
-        limit ? el("span", {}, el("strong", { text: leftText(limit - total) }), ` of ${inr(limit)}`) : el("span", { text: "Tag budgets" }),
+        limit ? el("span", {}, el("strong", { text: leftText(ownLeft) }), ` of ${inr(limit)}`) : el("span", { text: "Tag budgets" }),
         more),
       ...(limit ? [budgetBar(total, limit)] : []));
     head.setAttribute("aria-expanded", String(open));
     node.replaceChildren(head);
+    if (carry) {
+      const fromMonth = monthName(shiftYm(ym, -1), { month: "long" });
+      const left = carry - Math.max(0, total - limit);
+      node.append(el("div", { class: "budget-text budget-carry" },
+        left >= 0
+          ? el("span", {}, el("strong", { text: `${inr(left)} left` }), ` from ${fromMonth}`)
+          : el("span", {}, el("strong", { text: `${inr(-left)} over` }), ` · ${fromMonth}'s ${inr(carry)} used up`)));
+    }
     if (!open) return;
     node.append(
       ...[...tags].map(([tag, share]) => {
@@ -326,8 +393,10 @@ function budgetLine(ym, spent = new Map()) {
       press("budget-edit", () => openBudget(ym), "Edit budget"));
   }
 
+  // With tag budgets, a tap opens their lines (and "Edit budget" under them); without, there is nothing
+  // to open, so a tap goes straight to the editor.
   function toggle() {
-    if (!budgetFor(ym) && !tagBudgetsFor(ym).size) { openBudget(ym); return; }
+    if (!tagBudgetsFor(ym).size) { openBudget(ym); return; }
     const focused = node.contains(document.activeElement);
     if (expandedBudgets.has(ym)) expandedBudgets.delete(ym); else expandedBudgets.add(ym);
     paint();
@@ -342,7 +411,7 @@ function budgetLine(ym, spent = new Map()) {
 
 // Tapping a summary card (not its month picker or a button) opens or closes its budget.
 document.addEventListener("click", (e) => {
-  if (e.target.closest("button, select, input")) return;
+  if (e.target.closest("button, select, input, label, .w-flyout")) return;
   e.target.closest(BUDGET_CARDS)?.querySelector(".budget")?.toggle();
 });
 
@@ -491,12 +560,13 @@ function askToNotify() {
 // Everything is stored on this phone (see local.js); there is no server and no login.
 async function api(method, path, body) {
   const result = await localApi(method, path, body);
-  if (method !== "GET") scheduleBudgetCheck();
+  if (method !== "GET") { scheduleBudgetCheck(); refreshGuesses(); refreshCarry(); }
   return result;
 }
 
 // Opening the app shows the home view; a refresh keeps the screen you were on (it is in the URL hash).
 async function showApp() {
+  await loadMonthTotals();
   $("app").hidden = false;
   const h = location.hash.slice(1);
   await show(Object.hasOwn(TITLES, h) && !HOMES.includes(h) ? h : homeView());
@@ -533,10 +603,15 @@ $("import-file").addEventListener("change", async (e) => {
   e.target.value = "";
   if (!file) return;
   try {
-    const { added, skipped } = await importCsv(await file.text());
+    const { added, skipped, tags } = await importCsv(await file.text());
+    // A backup has the tags on its entries but not the tag list: tags this phone does not have yet join
+    // the list (with the next colour), so they show in colour and the guesser can suggest them.
+    for (const tag of tags) if (!isKnownTag(tag)) addCustomTag(tag);
     toast(`Restored ${added} entr${added === 1 ? "y" : "ies"}${skipped ? `, skipped ${skipped} already here or invalid` : ""}`);
     await show(homeView());
     scheduleBudgetCheck();
+    refreshGuesses();
+    refreshCarry();
   } catch (err) { toast(err.message); }
 });
 
@@ -800,7 +875,7 @@ async function show(name) {
     else if (name === "material") await renderMaterial();
     else if (name === "winui") await renderWinui();
     else if (name === "ios") await renderIos();
-    else if (name === "charts") await renderCharts();
+    else if (name === "charts") { chartFocus = null; await renderCharts(); }   // coming back opens on both charts, not a drilldown
     else if (name === "tags") await renderTags();
     else { buildRecurringEntry(); await renderRecurring(); }
   } catch (err) {
@@ -815,7 +890,11 @@ async function show(name) {
   }
 }
 
-$("back").addEventListener("click", () => show(homeView()));
+// Back goes up one level: from a chart drilldown to both charts, from a screen to the home view.
+$("back").addEventListener("click", () => {
+  if (!$("view-charts").hidden && chartBack) chartBack();
+  else show(homeView());
+});
 for (const b of document.querySelectorAll(".switch-view")) {
   b.addEventListener("click", () => { localStorage.setItem("home", b.dataset.home); saveManifestView(); show(b.dataset.home); });
 }
@@ -841,7 +920,7 @@ function parseEntry(text) {
 // ---------- charts ----------
 // Two circular charts over the last 12 months: spend per month as a polar chart (one teal wedge per month,
 // January at the top, bigger months reach further and are deeper) and per tag as a radar (a coral shape that
-// leans toward where the money goes, every tag plus Untagged). Tapping a month shows that month's tags;
+// leans toward where the money goes, one point per tag). Tapping a month shows that month's tags;
 // tapping a tag shows that tag's months. A drilldown goes one level only.
 function compact(paise) {
   const r = paise / 100;
@@ -851,6 +930,7 @@ function compact(paise) {
 }
 
 let chartFocus = null;                       // null for both charts, or { month } or { tag }
+let chartBack = null;                        // while a drilldown shows: goes back to both charts
 const heat = (paise, max) => (paise ? 0.35 + 0.65 * (paise / max) : 0);
 const tagDotColor = (tag) => (tag === "untagged" ? "#8a93a3" : tagColor(tag));
 
@@ -933,21 +1013,24 @@ function radarChart(rows, onPick) {
 const monthRows = (pairs) => pairs.map(({ month, paise }) => ({ key: month, paise, cur: month === currentYm(),
   label: monthName(month, { month: "short" }).slice(0, 3), aria: monthName(month, { month: "long", year: "numeric" }) }));
 
-// Every tag in the tag list, any old tag that still has spending, then Untagged.
+// Every tag in the tag list, then any old tag that still has spending. Entries with no tag at all (only
+// from very old data) count under Miscellaneous, which is what no tag means now.
+// On the chart a long name is shortened so it fits beside the radar; the full name stays in the tooltip.
+const chartLabel = (n) => (n === MISC_TAG ? "Misc" : tagLabel(n).length > 10 ? `${tagLabel(n).slice(0, 9)}…` : tagLabel(n));
 function tagRows(amounts) {                  // amounts: Map tag -> paise
-  const names = TAGS.map(([n]) => n).filter((n) => n !== "untagged");
-  for (const n of amounts.keys()) if (n !== "untagged" && !names.includes(n)) names.push(n);
-  names.push("untagged");
-  return names.map((n) => ({ key: n, paise: amounts.get(n) || 0, label: tagLabel(n), aria: tagLabel(n) }));
+  amounts = new Map(amounts);
+  if (amounts.has("untagged")) {
+    amounts.set(MISC_TAG, (amounts.get(MISC_TAG) || 0) + amounts.get("untagged"));
+    amounts.delete("untagged");
+  }
+  const names = TAGS.map(([n]) => n);
+  for (const n of amounts.keys()) if (!names.includes(n)) names.push(n);
+  return names.map((n) => ({ key: n, paise: amounts.get(n) || 0, label: chartLabel(n), aria: tagLabel(n) }));
 }
 
-function chartPane(title, total, chart, back, dotTag) {
+// A drilldown has no back button of its own: the header's back arrow returns to both charts.
+function chartPane(title, total, chart, dotTag) {
   const head = el("div", { class: "pane-head" });
-  if (back) {
-    const b = el("button", { type: "button", class: "pane-back", "aria-label": "Back to both charts", text: "‹ All" });
-    b.addEventListener("click", back);
-    head.append(b);
-  }
   if (dotTag) { const d = el("i", { class: "dot" }); d.style.background = tagDotColor(dotTag); head.append(d); }
   head.append(el("h2", { text: title }));
   if (total !== null) head.append(el("span", { class: "pane-total", text: inr(total) }));
@@ -974,16 +1057,17 @@ function drawCharts(months, sums) {
   const range = `${monthName(months[0], { month: "short", year: "numeric" })} \u2013 ${monthName(months[11], { month: "short", year: "numeric" })}`;
 
   if (chartFocus?.month && !months.includes(chartFocus.month)) chartFocus = null;
+  chartBack = chartFocus ? back : null;
   if (chartFocus?.month) {
     const s = sums[months.indexOf(chartFocus.month)];
     box.replaceChildren(chartPane(monthName(s.month, { month: "long", year: "numeric" }), s.total_paise,
-      radarChart(tagRows(tagMap(s.by_tag))), back));
+      radarChart(tagRows(tagMap(s.by_tag)))));
     return;
   }
   if (chartFocus?.tag) {
     const pairs = sums.map((s) => ({ month: s.month, paise: tagMap(s.by_tag).get(chartFocus.tag) || 0 }));
     box.replaceChildren(chartPane(tagLabel(chartFocus.tag), pairs.reduce((n, r) => n + r.paise, 0),
-      polarChart(monthRows(pairs)), back, chartFocus.tag));
+      polarChart(monthRows(pairs)), chartFocus.tag));
     return;
   }
 

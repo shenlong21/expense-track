@@ -119,8 +119,6 @@ body.on-charts #app { padding-bottom: env(safe-area-inset-bottom); }
 .pane-head { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-bottom: 8px; }
 .pane-head h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-total { font-weight: 700; font-size: .95rem; }
-.pane-back { padding: 5px 12px 5px 9px; border-radius: 999px; font-size: .85rem; font-weight: 600; color: var(--chip-text); background: var(--chip); }
-.pane-back:active { background: var(--line); }
 
 /* Analytics cards sit on a greyer card (--chart); the wedges and legend mix with it. */
 .circ, .heat-legend { --card: var(--chart); }
@@ -206,16 +204,14 @@ body.nb .menu { z-index: 21; }
   color: var(--ink); text-align: right; font: inherit; line-height: 38px; }
 .d-margin b { font-size: 1.02rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .d-row.today .d-margin b { color: var(--sum); }
-/* the timeline mark where a day starts, on the rule halfway between the day and the tag dot */
-.d-row.first .d-margin::after { content: ""; position: absolute; left: calc(var(--mw) + var(--gap) / 2 - 4px); top: 15px; width: 8px; height: 8px;
-  border-radius: 50%; background: var(--paper); box-shadow: inset 0 0 0 2px var(--margin); }
-.d-row.first.today .d-margin::after { background: var(--sum); box-shadow: none; }
 .d-row.first:not(:first-child) { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--rule) 60%, transparent); }
 .d-margin:active { background: var(--hover); }
 /* the tag dot */
-.d-dot { --tc: #8a93a3; position: relative; width: 20px; height: 38px; padding: 0; }
+.d-dot { --tc: #8a93a3; position: relative; width: 20px; height: 38px; padding: 0; touch-action: manipulation; }
 .d-dot::before { content: ""; position: absolute; left: 3px; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--tc); }
-.d-row:has(.d-line:placeholder-shown) .d-dot::before { opacity: .35; }
+/* a guessed tag you have not kept: a thick ring (double-tap to keep) */
+.d-dot.guess::before { background: transparent; box-shadow: inset 0 0 0 3px var(--tc); }
+.d-row.note .d-dot { visibility: hidden; }   /* notes and empty lines: no tag, no dot */
 /* the words: a see-through text box over .d-show, which draws the amount on the right of a line you
    are not on, and the rest of a tag you are typing on the line you are on */
 .d-write { position: relative; min-width: 0; }
@@ -234,6 +230,7 @@ body.nb .menu { z-index: 21; }
   padding: 5px 11px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: .82rem; font-weight: 600;
   box-shadow: 0 4px 14px rgba(0, 0, 0, .2); pointer-events: none; }
 .d-bubble i { width: 8px; height: 8px; border-radius: 50%; background: var(--tc); }
+.d-bubble.guess i { background: transparent; box-shadow: inset 0 0 0 2.5px var(--tc); }
 .d-bubble[hidden] { display: none; }
 body.nb .cal { --accent: var(--sum); --accent-text: #fff; }
 #nb-more button { display: block; margin: 6px auto 0; padding: 8px 18px; font-size: .9rem; color: var(--muted); text-decoration: underline dotted; text-underline-offset: 4px; }
@@ -250,6 +247,9 @@ body.nb .cal { --accent: var(--sum); --accent-text: #fff; }
 .budget-more { margin-left: auto; }
 .budget-more em { font-style: normal; font-weight: 600; color: var(--danger); }
 .budget.over strong { color: var(--danger); }
+/* "₹428 left from November": a step smaller than this month's line above it */
+.budget-carry { margin-top: 6px; font-size: .75rem; opacity: .85; }
+.budget-carry strong { font-size: .85rem; }
 .budget-bar { display: block; height: 4px; margin-top: 5px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, currentColor 14%, transparent); }
 .budget-bar i { display: block; height: 100%; background: var(--fill); }
 .budget-tag { display: block; margin-top: 10px; }
@@ -293,6 +293,8 @@ body.nb .budget-set { color: var(--muted); }
 .tagrow::-webkit-scrollbar { display: none; }
 .tagbadge.pick { flex: none; padding: 5px 12px; font-size: .8rem; cursor: pointer; user-select: none; }
 .tagbadge.pick.on { background: var(--tc); color: #fff; box-shadow: none; }
+/* a guessed tag you have not confirmed: ringed, not filled (tap to confirm) */
+.tagbadge.pick.guess { background: transparent; box-shadow: inset 0 0 0 2px var(--tc); }
 
 .namecell { display: flex; align-items: center; min-width: 0; }
 .namecell .nm { flex: 1; }

@@ -119,7 +119,7 @@ function materialBar() {
     if (!parsed) { if (input.value.trim()) toast("Add an amount, like: chai 25"); return; }
     saving = true;
     try {
-      const rec = await api("POST", "/api/expenses", { name: parsed.name, amount: amountText(parsed.paise), date: when.value, tags: picker.value });
+      const rec = await api("POST", "/api/expenses", { name: parsed.name, amount: amountText(parsed.paise), date: when.value, tags: picker.value, auto: picker.auto });
       savedToast(rec.tags);
     } catch (err) { saving = false; toast(err.message); return; }
     picker.reset();
