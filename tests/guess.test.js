@@ -117,3 +117,20 @@ test("a typo in a tag's name still points at the tag", () => {
   const ctx = load(["groceries", "pets", "misc"]);
   assert.equal(guess(ctx, [], "pest vet").tag, "pets");
 });
+
+test("a word used often outvotes one used once (Extra rent)", () => {
+  const ctx = load();
+  const list = [...Array(8)].map(() => exp("Rent", "recurring")).concat(exp("Extra cheese", "food"));
+  const r = guess(ctx, list, "Extra rent");
+  assert.equal(r.tag, "recurring");
+});
+
+test("an edited entry does not agree with its own earlier guess", () => {
+  const ctx = load();
+  const self = exp("Extra rent", "recurring", { auto: "sure" });
+  const index = ctx.G.indexExpenses([self, exp("Extra cheese", "food"), exp("Pizza", "food")]);
+  // Without leaving itself out, "Extra rent" finds its own saved guess as "the same label before".
+  assert.equal(ctx.G.guessTag("Extra rent", index).tag, "recurring");
+  assert.equal(ctx.G.guessTag("Extra rent", index, self).tag, "food");      // "extra" was food before
+  assert.notEqual(ctx.G.guessTag("Extra", index, self).tag, "recurring");
+});

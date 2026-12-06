@@ -398,7 +398,7 @@ function guessRow(row) {
     return;
   }
   if (p.name === row.guessedFor) return;
-  const g = guessTag(p.name);
+  const g = guessTag(p.name, guessIndex, row.rec);   // leave out what this line's own save taught
   row.tag = g.tag || MISC_TAG;
   row.auto = g.level;
   row.guessedFor = p.name;

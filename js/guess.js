@@ -8,8 +8,9 @@
 //    Recent entries weigh more (half weight after about 6 months). Misc entries are never learned from
 //    ("misc" means "not tagged"), nor are hollow guesses; a confident guess counts half.
 //  - A guess tries, in order: the same label before; then every word votes (a word seen under one tag
-//    only counts more than one spread across tags); a label that names a tag votes for it; a short starter
-//    list fills in for words you have never used. Tags you have deleted are never guessed.
+//    only counts more than one spread across tags, and a word used often more than one used once); a
+//    label that names a tag votes for it; a short starter list fills in for words you have never used.
+//    Tags you have deleted are never guessed.
 //  - Typos: a word never seen borrows the votes of the closest known word when it is only slightly off
 //    (1 letter for 4-6 letter words, 2 for longer; two swapped letters count as 1). Borrowed votes count
 //    less, so a guess resting on a typo alone shows as unsure. Only words starting with the same letter
@@ -27,6 +28,7 @@ const GUESS = {
   HALF_LIFE_DAYS: 180,  // an entry this old counts half
   SURE_WEIGHT: 0.5,     // how much a confident guess teaches, against 1 for a tag you chose
   TYPO_WEIGHT: 0.6,     // how much a near-miss word counts, against 1 for the word itself
+  EVIDENCE: 0.25,       // a word used once votes 0.8, three times 0.92, ten times 0.98
 };
 
 const GUESS_SKIP = new Set(["to", "and", "for", "of", "the", "a", "an", "at", "in", "on", "with", "from", "back",
@@ -115,20 +117,26 @@ function bump(map, key, tag, v) {
   m.set(tag, (m.get(tag) || 0) + v);
 }
 
+// What one expense teaches: { tag, weight, words }, or null when it teaches nothing.
+function teaches(e, now = Date.now()) {
+  const tag = e && e.tags && e.tags[0];
+  if (!tag || tag === MISC_TAG) return null;
+  const base = !e.auto ? 1 : e.auto === "sure" ? GUESS.SURE_WEIGHT : 0;
+  if (!base) return null;
+  const words = labelWords(e.name);
+  if (!words.length) return null;
+  const days = Math.max(0, (now - Date.parse(e.date)) / 864e5) || 0;
+  return { tag, weight: base * 0.5 ** (days / GUESS.HALF_LIFE_DAYS), words };
+}
+
 // Expenses -> the two tables. Kept separate from IndexedDB so it can be tested on its own.
 function indexExpenses(list, now = Date.now()) {
   const labels = new Map(), words = new Map();
   for (const e of list) {
-    const tag = e.tags && e.tags[0];
-    if (!tag || tag === MISC_TAG) continue;
-    const base = !e.auto ? 1 : e.auto === "sure" ? GUESS.SURE_WEIGHT : 0;
-    if (!base) continue;
-    const days = Math.max(0, (now - Date.parse(e.date)) / 864e5) || 0;
-    const weight = base * 0.5 ** (days / GUESS.HALF_LIFE_DAYS);
-    const ws = labelWords(e.name);
-    if (!ws.length) continue;
-    bump(labels, labelKey(ws), tag, weight);
-    for (const w of ws) bump(words, w, tag, weight);
+    const t = teaches(e, now);
+    if (!t) continue;
+    bump(labels, labelKey(t.words), t.tag, t.weight);
+    for (const w of t.words) bump(words, w, t.tag, t.weight);
   }
   // Words by first letter, for typo lookups; near remembers what each unknown word turned out to be.
   const byFirst = new Map();
@@ -155,15 +163,22 @@ function refreshGuesses(delay = 300) {
 }
 
 // A label -> { tag, level }. tag is null when level is "low".
-function guessTag(label, index = guessIndex) {
+// self: the saved expense being guessed again (its label was edited). What it taught is left out, so
+// an entry never agrees with its own earlier guess.
+function guessTag(label, index = guessIndex, self = null) {
   const ws = labelWords(label);
   const none = { tag: null, level: "low" };
   if (!ws.length) return none;
-  const live = (m) => [...(m || [])].filter(([t]) => t !== MISC_TAG && isKnownTag(t));
+  const own = teaches(self);
+  const live = (m, mine = false) => [...(m || [])]
+    .map(([t, v]) => [t, mine && own && t === own.tag ? v - own.weight : v])
+    .filter(([t, v]) => v > 1e-6 && t !== MISC_TAG && isKnownTag(t));
+  const liveWord = (w) => live(index.words.get(w), own && own.words.includes(w));
   const byWeight = (a, b) => b[1] - a[1];
 
   // The same label before.
-  const same = live(index.labels.get(labelKey(ws))).sort(byWeight);
+  const key = labelKey(ws);
+  const same = live(index.labels.get(key), own && labelKey(own.words) === key).sort(byWeight);
   if (same.length) {
     const [top, second = [null, 0]] = same;
     if (top[1] / sumOf(same) >= GUESS.SAME_SURE) return { tag: top[0], level: "sure" };
@@ -173,19 +188,22 @@ function guessTag(label, index = guessIndex) {
   // Every word votes.
   const score = new Map();
   const vote = (t, v) => score.set(t, (score.get(t) || 0) + v);
+  // A word's vote grows with how often you have used it, and shrinks when it is spread across tags:
+  // "rent" used 12 times for one tag outvotes "extra" used once.
   const voteWord = (tags, factor) => {
     const total = sumOf(tags);
-    const strength = Math.min(1, total) / tags.length;
+    const strength = (total / (total + GUESS.EVIDENCE)) * (Math.max(...tags.map(([, v]) => v)) / total);
     for (const [t, v] of tags) vote(t, (v / total) * strength * factor);
   };
   const starterTag = (w) => { const t = GUESS_STARTER.get(w); return t && isKnownTag(t) ? t : null; };
   for (const w of ws) {
-    const tags = live(index.words.get(w));
+    const tags = liveWord(w);
     if (tags.length) { voteWord(tags, 1); continue; }
     if (starterTag(w)) { vote(starterTag(w), GUESS.STARTER_VOTE); continue; }
     // A typo: the closest word you have used, else the closest starter word.
     const near = nearKnownWord(w, index, live);
-    if (near) { voteWord(live(index.words.get(near)), GUESS.TYPO_WEIGHT); continue; }
+    const nearTags = near ? liveWord(near) : [];
+    if (nearTags.length) { voteWord(nearTags, GUESS.TYPO_WEIGHT); continue; }
     const nearStarter = nearestWord(w, GUESS_STARTER.keys(), (k) => (starterTag(k) ? 1 : 0));
     if (nearStarter) vote(starterTag(nearStarter), GUESS.STARTER_VOTE * GUESS.TYPO_WEIGHT);
   }
