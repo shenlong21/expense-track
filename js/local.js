@@ -130,6 +130,7 @@ async function generateRecurring(now) {
   const t = await transaction(["recurring", "expenses", "runs"], "readwrite");
   const items = await wrap(t.objectStore("recurring").getAll());
   let created = 0;
+  const dates = [];
   for (const r of items) {
     if (!r.active) continue;
     for (let ym = r.startYm; ym <= todayYm; ym = shiftYm(ym, 1)) {
@@ -140,9 +141,11 @@ async function generateRecurring(now) {
       t.objectStore("runs").put({ rid: r.id, ym });
       t.objectStore("expenses").add({ name: r.name, paise: r.paise, date: due, note: r.note, tags: orMisc(r.tags), rid: r.id });
       created += 1;
+      dates.push(due);
     }
   }
   await t.done;
+  drive.expensesSaved(dates);
   return created;
 }
 
@@ -207,6 +210,7 @@ async function localApi(method, path, body) {
       const rec = withAuto({ name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null }, cleanAuto(body.auto));
       const newId = await wrap(t.objectStore("expenses").add(rec));
       await t.done;
+      drive.expensesSaved([c.date]);
       return expenseOut({ id: newId, ...rec });
     }
     if (method === "PUT") {
@@ -219,13 +223,16 @@ async function localApi(method, path, body) {
       const next = withAuto({ ...old, name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags }, auto);
       await wrap(t.objectStore("expenses").put(next));
       await t.done;
+      drive.expensesSaved([old.date, next.date]);
       return expenseOut(next);
     }
     if (method === "DELETE") {
       const t = await transaction(["expenses"], "readwrite");
-      if (!(await wrap(t.objectStore("expenses").get(id)))) throw new Error("Not found");
+      const old = await wrap(t.objectStore("expenses").get(id));
+      if (!old) throw new Error("Not found");
       await wrap(t.objectStore("expenses").delete(id));
       await t.done;
+      drive.expensesSaved([old.date]);
       return null;
     }
   }
@@ -362,6 +369,21 @@ async function monthlyCsv() {
   return Object.fromEntries([...by].map(([ym, rows]) => [ym, toCsv(rows)]));
 }
 
+// What current_month_summary.json in Drive holds (see drive.js). Added up in whole paise; only the
+// finished totals become rupees. budgetPaise 0 means no budget.
+async function monthSummary(now, budgetPaise, currency) {
+  const month = ymOfDate(now), today = `${month}-${pad2(now.getDate())}`;
+  let monthPaise = 0, todayPaise = 0;
+  for (const e of await expensesBetween(...monthRange(month))) {
+    monthPaise += e.paise;
+    if (e.date === today) todayPaise += e.paise;
+  }
+  return {
+    month, currency, budget: budgetPaise ? budgetPaise / 100 : null,
+    monthTotal: monthPaise / 100, today, todayTotal: todayPaise / 100,
+  };
+}
+
 function parseCsv(text) {
   const rows = [];
   let row = [], cell = "", quoted = false;
@@ -400,6 +422,7 @@ async function importCsv(text) {
   }
   let added = 0, skipped = 0;
   const tags = new Set();   // every tag in the file, also on rows that were skipped
+  const dates = [];
   for (const r of rows.slice(1)) {
     let c;
     try {
@@ -413,8 +436,10 @@ async function importCsv(text) {
     if (existing.get(k) > 0) { existing.set(k, existing.get(k) - 1); skipped += 1; continue; }
     await wrap(t.objectStore("expenses").add({ name: c.name, paise: c.paise, date: c.date, note: c.note, tags: c.tags, rid: null }));
     added += 1;
+    dates.push(c.date);
   }
   await t.done;
+  drive.expensesSaved(dates);
   return { added, skipped, tags: [...tags] };
 }
 

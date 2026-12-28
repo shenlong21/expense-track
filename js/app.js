@@ -14,10 +14,11 @@ function el(tag, attrs, ...kids) {
   return node;
 }
 
+const CURRENCY = "INR";      // ISO 4217
 function inr(paise) {
   const whole = paise % 100 === 0;
   return new Intl.NumberFormat("en-IN", {
-    style: "currency", currency: "INR",
+    style: "currency", currency: CURRENCY,
     minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2,
   }).format(paise / 100);
 }
@@ -271,8 +272,11 @@ function tagBudgetsFor(ym) {
   return new Map(TAGS.filter(([n]) => saved[n] > 0).map(([n]) => [n, saved[n]]));
 }
 function writeBudget(key, ym, value) {
+  const now = currentYm(), before = budgetFor(now);
   try { localStorage.setItem(key, JSON.stringify({ ...readMap(key), [ym]: value })); }
   catch { toast("Could not save the budget"); return false; }
+  // An earlier month's budget can carry forward into this one.
+  if (ym === now || budgetFor(now) !== before) drive.summaryChanged();
   return true;
 }
 // A renamed tag keeps its budget; a deleted one (to = null) gives it up.
@@ -634,7 +638,12 @@ $("drive-off").addEventListener("click", async () => {
   toast("Google Drive disconnected");
 });
 // Leaving the app backs up whatever changed (after the notebook has saved its open lines).
-document.addEventListener("visibilitychange", () => { if (document.hidden) setTimeout(() => drive.backup(), 300); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) setTimeout(() => drive.backup(), 300);
+  else drive.sendSummary();
+});
+// Back online: send the month summary if it could not be sent before.
+window.addEventListener("online", () => drive.sendSummary());
 
 $("menu-btn").addEventListener("click", (e) => { e.stopPropagation(); drawDriveMenu(); $("menu").hidden = !$("menu").hidden; });
 document.addEventListener("click", () => { $("menu").hidden = true; });
@@ -1190,6 +1199,7 @@ async function init() {
     scheduleBudgetCheck();
     if (driveMsg) toast(driveMsg);
     drive.backup();
+    drive.sendSummary();                       // one left over from last time
   } catch (err) {
     document.body.textContent = `Could not open the storage on this phone: ${err.message}`;
   }

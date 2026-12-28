@@ -16,7 +16,7 @@
 <body>
   <p><a href="./">&#8249; Back to the app</a></p>
   <h1>Privacy Policy</h1>
-  <p class="date">Expenses (expense tracker). Last updated 28 November 2026.</p>
+  <p class="date">Expenses (expense tracker). Last updated 28 December 2026.</p>
 
   <p>In short: your expenses stay on your device. They leave it only if you save a backup file yourself or
   connect Google Drive, and then they go to your own Drive. There are no accounts with us, no ads, no
@@ -38,8 +38,11 @@
     <li>The app asks only for the <code>drive.file</code> permission. It can see and change only the files and
     folders it created, not the rest of your Drive.</li>
     <li>It saves one CSV file per month in a folder called <strong>Expenses</strong>, containing each expense's
-    date, name, amount, tags and note. Budgets and notebook-only notes are not included.</li>
-    <li>It backs up when you open or leave the app, and when you ask it to. The files go directly from your
+    date, name, amount, tags and note. Tag budgets and notebook-only notes are not included.</li>
+    <li>It also keeps one small file there, <code>current_month_summary.json</code>, with the current month's
+    total budget, the amounts spent this month and today, the dates they are for and the currency.</li>
+    <li>It backs up when you open or leave the app, and when you ask it to. The summary file is updated
+    whenever this month's expenses or budget change. The files go directly from your
     device to Google; they do not pass through our server.</li>
   </ul>
 

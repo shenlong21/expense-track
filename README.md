@@ -29,6 +29,15 @@ takes it back) in a Drive folder called **Expenses**. It backs up when you open 
 a month changed, or the last backup is over a day old) and from **menu → Back up to Drive now**. Only
 changed months are sent. The app can only see the files it made itself (`drive.file`).
 
+The same folder gets `current_month_summary.json`, rewritten in the background after each change to this
+month's expenses or budget, for use by other tools:
+```json
+{ "month": "2026-12", "currency": "INR", "budget": 30000, "monthTotal": 18450.5, "today": "2026-12-28", "todayTotal": 620 }
+```
+`budget` is `null` when none is set. `today` is the day the file was written: it does not roll over at
+midnight by itself, so check it before using `todayTotal`. A failed upload is tried again once, then on the
+next change, on coming back online, or on opening the app.
+
 A web page alone only gets 1-hour Google sign-ins, so a tiny Cloudflare Worker (`worker/`) keeps Google's
 long-lived token and hands the phone a fresh 1-hour one. Your expenses never pass through the Worker.
 
@@ -100,7 +109,7 @@ Tap **+ Set monthly budget** on the home screen to set the month's total and, if
 The screen shows one line with what is left. Tap it (or the summary card) to open the amounts left per tag,
 with **Edit budget** to change them; tap the same spot to close. Budgets carry on to later
 months until you change them; save a box empty to remove that limit. They stay on this phone and are not part
-of the CSV backup.
+of the CSV backup (this month's total also goes into the Drive summary file).
 
 **Alerts:** when less than 10% of a tag's budget is left this month, you get a notification (allow it when
 asked after saving a tag budget; otherwise the message shows inside the app). With no server, this is only
@@ -115,6 +124,9 @@ section per tag. Write freely on any line, like `Petrol - 3000`; every line with
 that tag and the totals follow as you type. Lines without an amount stay as notes (on this phone only).
 Write `#food` in a line to move it to that tag, or a date such as `28 Oct` on a line + Enter to turn to that day.
 Older months load as you scroll down.
+
+## Tests
+`node --test` from the repository folder (Node.js 22 or later, nothing to install).
 
 ## Updating
 Push a change to `main`; the action redeploys. The app picks the new version up the next time it opens online.

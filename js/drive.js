@@ -10,15 +10,30 @@
 //
 // When: on opening the app and on leaving it (only if a month changed, or the last backup is over a
 // day old), and from the menu. Only months whose CSV changed since their last upload are sent.
+//
+// The same folder also gets current_month_summary.json (this month's budget and totals), rewritten
+// after every save that touches the current month.
 
 const drive = (() => {
   const FOLDER = "Expenses";
-  const K = { key: "driveKey", folder: "driveFolder", files: "driveFiles", synced: "driveSynced", last: "driveLast", error: "driveError" };
+  const SUMMARY = "current_month_summary.json";
+  const RETRY_MS = 30000;
+  const K = { key: "driveKey", folder: "driveFolder", files: "driveFiles", synced: "driveSynced", last: "driveLast", error: "driveError",
+    summaryFile: "driveSummaryFile", summaryDue: "driveSummaryDue" };
   const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* storage full */ } };
   const writeJson = (k, v) => set(k, JSON.stringify(v));
   const worker = () => String((typeof CONFIG !== "undefined" && CONFIG.workerUrl) || "").replace(/\/+$/, "");
   let token = null, tokenUntil = 0, running = null;
+  let sending = null, retryTimer, queue = Promise.resolve();
+
+  // One Drive job at a time, across tabs too: two at once could each make the folder or the file.
+  async function exclusive(job) {
+    if (navigator.locks) return navigator.locks.request("drive", job);
+    const run = queue.then(job);
+    queue = run.catch(() => {});
+    return run;
+  }
 
   const configured = () => !!worker();
   const connected = () => configured() && !!get(K.key);
@@ -86,7 +101,7 @@ const drive = (() => {
       try { gone = (await gapi("GET", `https://www.googleapis.com/drive/v3/files/${saved}?fields=trashed`)).trashed; }
       catch (e) { if (e.status !== 404) throw e; gone = true; }
       if (!gone) return saved;
-      for (const k of [K.folder, K.files, K.synced]) set(k, null);
+      for (const k of [K.folder, K.files, K.synced, K.summaryFile]) set(k, null);
     }
     const q = encodeURIComponent(`name='${FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
     const found = await gapi("GET", `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`);
@@ -102,17 +117,19 @@ const drive = (() => {
     const found = await gapi("GET", `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&orderBy=createdTime&spaces=drive`);
     return found.files && found.files[0] ? found.files[0].id : null;
   }
-  async function upload(name, text, fileId, parent) {
-    if (!fileId) fileId = await findFile(name, parent);
-    if (fileId) {
-      try {
-        await gapi("PATCH", `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id`, text, { "Content-Type": "text/csv; charset=utf-8" });
-        return fileId;
-      } catch (e) { if (e.status !== 404) throw e; }   // deleted in Drive: make it again
-    }
+  // False if the file was deleted (or binned) in Drive, so it has to be made again.
+  async function overwrite(fileId, text, type) {
+    try {
+      return !(await gapi("PATCH", `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id,trashed`, text, { "Content-Type": type })).trashed;
+    } catch (e) { if (e.status !== 404) throw e; return false; }
+  }
+  async function upload(name, text, fileId, parent, type = "text/csv; charset=utf-8") {
+    if (fileId && await overwrite(fileId, text, type)) return fileId;
+    const found = await findFile(name, parent);
+    if (found && await overwrite(found, text, type)) return found;
     const boundary = "ex" + Math.random().toString(36).slice(2);
-    const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [parent], mimeType: "text/csv" })}\r\n`
-      + `--${boundary}\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n${text}\r\n--${boundary}--`;
+    const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [parent], mimeType: type.split(";")[0] })}\r\n`
+      + `--${boundary}\r\nContent-Type: ${type}\r\n\r\n${text}\r\n--${boundary}--`;
     return (await gapi("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", body, { "Content-Type": `multipart/related; boundary=${boundary}` })).id;
   }
 
@@ -121,7 +138,7 @@ const drive = (() => {
   function backup(opts = {}) {
     if (!connected()) return Promise.resolve();
     if (running) return running;
-    running = (async () => {
+    running = exclusive(async () => {
       let todo = await pending();
       const stale = Date.now() - Number(get(K.last) || 0) > 864e5;
       if (!opts.manual && !todo.length && !stale) return;   // nothing to do: no network at all
@@ -137,7 +154,7 @@ const drive = (() => {
       set(K.last, String(Date.now()));
       set(K.error, null);
       if (opts.manual || (todo.length && !document.hidden)) toast(todo.length ? `Backed up ${todo.length} month${todo.length === 1 ? "" : "s"} to Drive` : "Drive is up to date");
-    })().catch((err) => {
+    }).catch((err) => {
       if (err.status === 404) set(K.folder, null);    // folder gone: make it again next time
       // "Failed to fetch" is the browser's word for "no connection": offline, or the phone cut the
       // request off because the app went to the background. Not worth a lasting error; it retries.
@@ -147,6 +164,45 @@ const drive = (() => {
       if (opts.manual || !offline) toast(`Drive backup failed: ${msg}`);
     }).finally(() => { running = null; });
     return running;
+  }
+
+  // ---------- current_month_summary.json ----------
+  // summaryDue holds a new value for each change and is cleared only once a file worked out after
+  // that change is in Drive. So it survives closing the app, and saves made during an upload lead to
+  // one more upload, however many there were. The save itself never waits for any of this.
+  function summaryChanged() {
+    if (!configured()) return;
+    set(K.summaryDue, `${Date.now()}.${Math.random()}`);
+    sendSummary();
+  }
+  function expensesSaved(dates) {
+    const ym = currentYm();
+    if (dates.some((d) => d.slice(0, 7) === ym)) summaryChanged();
+  }
+  // Sends the summary if one is due. A failure is tried once more after RETRY_MS; if that fails too it
+  // waits for the next save, coming back online, or opening the app.
+  function sendSummary(isRetry = false) {
+    if (sending) return sending;
+    if (!connected() || !get(K.summaryDue) || navigator.onLine === false) return Promise.resolve();
+    clearTimeout(retryTimer);
+    let due = null;
+    sending = exclusive(async () => {
+      due = get(K.summaryDue);
+      if (!due || !connected()) return;                     // another tab sent it, or disconnected
+      const parent = await folderId();
+      due = get(K.summaryDue);
+      const now = new Date();
+      const text = JSON.stringify(await monthSummary(now, budgetFor(ymOfDate(now)), CURRENCY), null, 2);
+      set(K.summaryFile, await upload(SUMMARY, text, get(K.summaryFile), parent, "application/json"));
+      if (get(K.summaryDue) === due) set(K.summaryDue, null);
+    }).then(() => { sending = null; return sendSummary(); }, (err) => {
+      sending = null;
+      console.warn("Month summary not sent:", err.message);
+      if (err.status === 404) set(K.folder, null);
+      if (!connected()) set(K.error, err.message);          // signed out: the menu says so
+      else if (!isRetry || get(K.summaryDue) !== due) retryTimer = setTimeout(() => sendSummary(true), RETRY_MS);
+    });
+    return sending;
   }
 
   function note() {
@@ -166,5 +222,5 @@ const drive = (() => {
     return `Drive backup: ${day}, ${time}`;
   }
 
-  return { configured, connected, connect, disconnect, takeKeyFromUrl, backup, note };
+  return { configured, connected, connect, disconnect, takeKeyFromUrl, backup, note, expensesSaved, summaryChanged, sendSummary };
 })();
