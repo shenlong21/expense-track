@@ -125,8 +125,24 @@ that tag and the totals follow as you type. Lines without an amount stay as note
 Write `#food` in a line to move it to that tag, or a date such as `28 Oct` on a line + Enter to turn to that day.
 Older months load as you scroll down.
 
+<<<<<<< Updated upstream
 ## Tests
 `node --test` from the repository folder (Node.js 22 or later, nothing to install).
+=======
+## Tag prediction
+A new expense gets its tag predicted from the entry's words, using what you have tagged before. Your own
+tags work too, and a tag you have just added is predicted when an entry names it (like `Electricity bills`).
+Nothing leaves the phone, and a prediction only takes a few lookups, so it stays fast as your data grows.
+
+- **Solid dot:** a confident prediction.
+- **Hollow ring in the tag's colour:** a likely prediction. Double-tap the dot to keep it (it turns solid).
+- **Grey hollow ring:** no good prediction, so the entry stays untagged.
+
+Tap any dot to see its tag's name. Writing `#tag` (or picking a tag in the other views) always wins over a prediction.
+Prediction learns as you go: entries you tagged yourself count fully, confident predictions count half, and
+unconfirmed predictions and misc entries teach nothing. Recent entries count more than old ones, small typos
+(`chia` for `chai`) are allowed, and a line whose words you edit is predicted again.
+>>>>>>> Stashed changes
 
 ## Updating
 Push a change to `main`; the action redeploys. The app picks the new version up the next time it opens online.
